@@ -1,6 +1,28 @@
 import argparse
 import json
 import os
+import sys
+
+# Cap MKL/OMP/OpenBLAS thread count before any MKL-linked library (numpy,
+# torch, pyannote) is imported — thread-local scratch-buffer allocation
+# multiplies with thread count and is a known contributor to
+# "mkl_malloc: failed to allocate memory" on CPU inference. setdefault() so
+# an operator can still override via their own environment.
+_THREADS = str(min(4, os.cpu_count() or 4))
+os.environ.setdefault("OMP_NUM_THREADS", _THREADS)
+os.environ.setdefault("MKL_NUM_THREADS", _THREADS)
+os.environ.setdefault("OPENBLAS_NUM_THREADS", _THREADS)
+
+# speechbrain's lazy-module __getattr__ (speechbrain/utils/importutils.py,
+# pulled in transitively by pyannote.audio for embedding models) walks the
+# call stack via inspect.getframeinfo() while resolving an attribute, and
+# that walk can itself trigger the same __getattr__ again through typing's
+# own module-level __getattr__. This is right at the edge of Python's default
+# 1000-frame limit — observed tripping on some runs and not others with the
+# exact same code and file. Raise the ceiling rather than patch a third-party
+# library's frame-walking internals.
+sys.setrecursionlimit(10000)
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -28,6 +50,53 @@ class Backend(ABC):
         ...
 
 
+def _patch_pytorch_lightning_is_scripting_check() -> None:
+    """pytorch_lightning's `_restricted_classmethod_impl` (decorating
+    LightningModule.load_from_checkpoint, called via pyannote's
+    Model.from_pretrained) walks the *entire* call stack via inspect.stack()
+    on every call, solely to detect whether it's being invoked from
+    torch.jit script compilation (a workaround for
+    https://github.com/pytorch/pytorch/issues/67146). We never use
+    TorchScript here, so that check always evaluates to False for us — but
+    the stack walk touches every frame's module via inspect.getmodule(),
+    which can reentrantly trigger speechbrain's LazyModule.__getattr__ on a
+    not-yet-resolved module before its first resolution completes,
+    recursing without bound (a real, speechbrain-documented reentrancy
+    hazard — see the "ironically, calling this causes getframeinfo to call
+    into findsource -> getmodule -> ourselves" comment in
+    speechbrain/utils/importutils.py — whose own guard against it checks a
+    POSIX-only path separator and is a silent no-op on Windows). Rather than
+    patch speechbrain's fragile lazy-import internals directly (tried first;
+    it interacted badly with reentrant imports and caused a hard crash
+    instead), skip the stack walk at its actual trigger point: since
+    is_scripting is always False for us anyway, the restriction check
+    reduces to "raise if called on an instance" with no stack walk needed.
+    """
+    from pytorch_lightning.utilities import model_helpers
+
+    if getattr(model_helpers._restricted_classmethod_impl, "_is_scripting_patched", False):
+        return
+
+    def __get__(self, instance, cls=None):
+        import functools
+
+        @functools.wraps(self.method)
+        def wrapper(*args, **kwargs):
+            cls_type = cls if cls is not None else type(instance)
+            if instance is not None:
+                raise TypeError(
+                    f"The classmethod `{cls_type.__name__}.{self.method.__name__}` cannot be called on an instance."
+                    " Please call it on the class type and make sure the return value is used."
+                )
+            return self.method(cls_type, *args, **kwargs)
+
+        wrapper.__func__ = self.method
+        return wrapper
+
+    model_helpers._restricted_classmethod_impl.__get__ = __get__
+    model_helpers._restricted_classmethod_impl._is_scripting_patched = True
+
+
 class LocalBackend(Backend):
     def __init__(self, model_name: str = "medium", hf_token: str | None = None, language: str | None = None):
         self.model_name = model_name
@@ -35,8 +104,31 @@ class LocalBackend(Backend):
         self.language = language
 
     def transcribe(self, file_path: str, num_speakers: int | None) -> TranscriptionResult:
+        import gc
         import torch
         import whisperx
+
+        _patch_pytorch_lightning_is_scripting_check()
+
+        # PyTorch 2.6 flipped torch.load's weights_only default to True.
+        # pyannote's VAD/diarization checkpoints (trusted — downloaded from
+        # HuggingFace's official pyannote/whisper repos via our own consent
+        # flow) predate that and contain a few omegaconf/pyannote globals not
+        # in the default safe list. Allowlist exactly those types rather than
+        # disabling the weights_only check altogether.
+        from omegaconf.listconfig import ListConfig
+        from omegaconf.base import ContainerMetadata, Metadata
+        from omegaconf.nodes import AnyNode
+        from collections import defaultdict
+        from typing import Any
+        from pyannote.audio.core.model import Introspection
+        from pyannote.audio.core.task import Specifications, Problem, Resolution
+        torch.serialization.add_safe_globals([
+            ListConfig, ContainerMetadata, Metadata, AnyNode,
+            list, defaultdict, dict, int, Any,
+            torch.torch_version.TorchVersion,
+            Introspection, Specifications, Problem, Resolution,
+        ])
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
         compute_type = "float16" if device == "cuda" else "int8"
@@ -49,9 +141,18 @@ class LocalBackend(Backend):
         result = model.transcribe(file_path, language=self.language)
         language = self.language or result.get("language", "en")
 
+        # Free the ASR model before loading the alignment model — nothing
+        # downstream needs it, and every bit of headroom matters ahead of
+        # diarization, the heaviest stage.
+        del model
+        gc.collect()
+
         print("Aligning transcript...")
         align_model, metadata = whisperx.load_align_model(language_code=language, device=device)
         result = whisperx.align(result["segments"], align_model, metadata, file_path, device)
+
+        del align_model, metadata
+        gc.collect()
 
         print("Running diarization...")
         diarize_kwargs = {}
@@ -59,7 +160,19 @@ class LocalBackend(Backend):
             diarize_kwargs["num_speakers"] = num_speakers
 
         from whisperx.diarize import DiarizationPipeline, assign_word_speakers
-        diarize_pipeline = DiarizationPipeline(token=self.hf_token, device=device)
+        # Pin explicitly: matches the model our HF consent text, README, and
+        # NOTICE all name. (whisperx<3.8.0 defaults to this already, but an
+        # explicit pin doesn't depend on that staying true.)
+        diarize_pipeline = DiarizationPipeline(
+            model_name="pyannote/speaker-diarization-3.1",
+            use_auth_token=self.hf_token,
+            device=device,
+        )
+        # Best-effort: reduce pyannote's internal batch sizes if this version
+        # exposes them. No-op (not an error) if the attributes don't exist.
+        for attr in ("embedding_batch_size", "segmentation_batch_size"):
+            if hasattr(diarize_pipeline.model, attr):
+                setattr(diarize_pipeline.model, attr, 1)
         diarize_segments = diarize_pipeline(file_path, **diarize_kwargs)
 
         result = assign_word_speakers(diarize_segments, result)

@@ -1,6 +1,11 @@
 openai-whisper
-whisperx
-pyannote.audio
+# Pinned below whisperx 3.8.0 / pyannote.audio 4.0: that pairing is a confirmed
+# ~6x local-transcription memory regression (pyannote-audio issue #1963) and
+# silently drops the pyannote/speaker-diarization-3.1 model our HF consent
+# text, README, and NOTICE all name (whisperx switched its own default model
+# when it bumped its pyannote requirement to >=4.0.0 in 3.8.0).
+whisperx<3.8.0
+pyannote.audio<4.0.0,>=3.3.2
 assemblyai
 python-dotenv
 

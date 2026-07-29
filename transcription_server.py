@@ -107,30 +107,52 @@ def _transcription_subprocess(
     error_file: str,
 ) -> None:
     """Executed in an isolated child process per job."""
-    try:
-        import sys as _sys
-        _sys.path.insert(0, str(Path(__file__).parent))
-        from transcribe import (
-            CloudBackend,
-            LocalBackend,
-            write_json,
-            write_text,
-        )
 
-        if backend_name == "local":
-            lang = None if language in ("auto", None) else language
-            bk = LocalBackend(model_name=model, hf_token=hf_token, language=lang)
-        else:
-            bk = CloudBackend(api_key=api_key or "")
+    def _run() -> None:
+        try:
+            import sys as _sys
+            _sys.path.insert(0, str(Path(__file__).parent))
+            from transcribe import (
+                CloudBackend,
+                LocalBackend,
+                write_json,
+                write_text,
+            )
 
-        result = bk.transcribe(audio_path, num_speakers=speakers)
+            if backend_name == "local":
+                lang = None if language in ("auto", None) else language
+                bk = LocalBackend(model_name=model, hf_token=hf_token, language=lang)
+            else:
+                bk = CloudBackend(api_key=api_key or "")
 
-        ws = Path(workspace_path)
-        stem = Path(audio_path).stem
-        write_json(result, str(ws / f"{stem}.json"))
-        write_text(result, str(ws / f"{stem}.txt"))
-    except Exception as exc:  # noqa: BLE001
-        Path(error_file).write_text(str(exc), encoding="utf-8")
+            result = bk.transcribe(audio_path, num_speakers=speakers)
+
+            ws = Path(workspace_path)
+            stem = Path(audio_path).stem
+            write_json(result, str(ws / f"{stem}.json"))
+            write_text(result, str(ws / f"{stem}.txt"))
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            Path(error_file).write_text(
+                f"{exc}\n\n{traceback.format_exc()}", encoding="utf-8"
+            )
+            _failed.append(True)
+
+    # speechbrain's lazy-module attribute resolution (see the recursion-limit
+    # comment in transcribe.py) can recurse deep enough to overflow the
+    # default ~1MB OS thread stack before Python's own recursion-limit check
+    # trips — that overflow surfaces as an unrecoverable access violation
+    # (0xC0000005) that kills the process outright, instead of the catchable
+    # RecursionError the raised sys.setrecursionlimit is meant to allow.
+    # Running the actual work on a thread with a much larger explicit stack
+    # gives the raised limit real headroom instead of crashing past it.
+    _failed: list = []
+    threading.stack_size(64 * 1024 * 1024)
+    worker = threading.Thread(target=_run)
+    worker.start()
+    worker.join()
+
+    if _failed:
         raise SystemExit(1)
 
 

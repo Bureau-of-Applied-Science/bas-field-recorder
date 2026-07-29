@@ -50,23 +50,32 @@ _GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"
 # Package lists
 # ---------------------------------------------------------------------------
 
+# Pinned to the exact torch build whisperx<3.8.0 wants (torch~=2.8.0) — an
+# unpinned "torch" here would silently drift onto a newer release the same
+# way the whisperx/pyannote pair drifted onto pyannote 4.x (see requirements.txt).
 _TORCH_CPU = [
-    "torch",
-    "torchaudio",
+    "torch==2.8.0",
+    "torchaudio==2.8.0",
     "--index-url",
     "https://download.pytorch.org/whl/cpu",
 ]
 
+# cu126: verified to have a torch==2.8.0 build (cu124's index tops out at
+# 2.6.0, too old for whisperx<3.8.0's torch~=2.8.0 requirement).
 _TORCH_CUDA = [
-    "torch",
-    "torchaudio",
+    "torch==2.8.0+cu126",
+    "torchaudio==2.8.0+cu126",
     "--index-url",
-    "https://download.pytorch.org/whl/cu124",
+    "https://download.pytorch.org/whl/cu126",
 ]
 
 _STACK = [
-    "whisperx",
-    "pyannote.audio",
+    # Pinned below whisperx 3.8.0 / pyannote.audio 4.0: that pairing is a
+    # confirmed ~6x local-transcription memory regression (pyannote-audio
+    # issue #1963) and silently drops the pyannote/speaker-diarization-3.1
+    # model our HF consent text, README, and NOTICE all name.
+    "whisperx<3.8.0",
+    "pyannote.audio<4.0.0,>=3.3.2",
     "fastapi",
     "uvicorn[standard]",
     "assemblyai",
@@ -90,6 +99,25 @@ def _python_exe() -> Path:
     return _python_dir() / "python"
 
 
+def detect_cuda() -> bool:
+    """Best-effort check for a usable NVIDIA GPU + driver.
+
+    Shells out to nvidia-smi rather than inspecting WMI — Win32_VideoController's
+    AdapterRAM is a known-unreliable 32-bit field that misreports VRAM on 8GB+
+    cards, and driver/CUDA runtime presence is what actually matters here, not
+    the VRAM figure. A present, working nvidia-smi means a CUDA-capable PyTorch
+    build has a real driver to talk to.
+    """
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "-L"],
+            capture_output=True, timeout=10,
+        )
+        return result.returncode == 0 and b"GPU" in result.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def backend_ready() -> bool:
     """Return True if the embedded Python looks usable."""
     return _python_exe().exists()
@@ -106,9 +134,9 @@ class _InstallWorker(QThread):
     step_failed = Signal(int, str)      # step index, error message
     all_done = Signal()
 
-    def __init__(self, use_cuda: bool = False, parent=None) -> None:
+    def __init__(self, use_cuda: Optional[bool] = None, parent=None) -> None:
         super().__init__(parent)
-        self._use_cuda = use_cuda
+        self._use_cuda = detect_cuda() if use_cuda is None else use_cuda
         self._cancel = False
 
     def cancel(self) -> None:
@@ -399,9 +427,9 @@ class SetupWizard(QDialog):
       - QDialog.DialogCode.Rejected  → user cancelled; run in capture-only mode
     """
 
-    def __init__(self, use_cuda: bool = False, parent=None) -> None:
+    def __init__(self, use_cuda: Optional[bool] = None, parent=None) -> None:
         super().__init__(parent)
-        self._use_cuda = use_cuda
+        self._use_cuda = detect_cuda() if use_cuda is None else use_cuda
         self._worker: Optional[_InstallWorker] = None
 
         self.setWindowTitle("Field Recorder — Installation")
@@ -431,10 +459,16 @@ class SetupWizard(QDialog):
             fallback.setWordWrap(True)
             layout.addWidget(fallback)
 
+        gpu_line = (
+            "NVIDIA GPU detected — installing with CUDA acceleration."
+            if self._use_cuda else
+            "No NVIDIA GPU detected — installing for CPU."
+        )
         intro = QLabel(
             "On-device transcription engine — installation procedure.<br>"
             "Approximately 3–5 GB including PyTorch and model weights.<br>"
-            "Python runtime downloaded automatically (~10 MB)."
+            "Python runtime downloaded automatically (~10 MB).<br>"
+            f"{gpu_line}"
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
