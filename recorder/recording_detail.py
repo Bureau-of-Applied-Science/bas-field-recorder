@@ -545,8 +545,13 @@ class RecordingDetail(QWidget):
 def _reveal_path(path: Path) -> None:
     import subprocess
     if sys.platform == "win32":
-        # /select, and path must be one token — no space between them
-        subprocess.Popen(["explorer", f"/select,{path}"])
+        # Passing this as an arg list makes subprocess quote the whole
+        # "/select,<path>" token together (list2cmdline quotes any token
+        # containing spaces) — but explorer's /select parser only handles
+        # spaces correctly when just the path portion is quoted, not the
+        # "/select," prefix too. Pass the exact command line as a string so
+        # only the path gets quoted, matching the form explorer expects.
+        subprocess.Popen(f'explorer /select,"{path}"')
     elif sys.platform == "darwin":
         subprocess.Popen(["open", "-R", str(path)])
     else:
