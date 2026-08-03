@@ -5,7 +5,7 @@ Captures calls and meetings as structured records.
 
 Windows tray application. On-device transcription by default.
 
-**Download:** [Field Recorder v1.1.0 for Windows](https://github.com/erronjason/bas-field-recorder/releases/download/v1.1.0/FieldRecorder-v1.1.0-windows.zip) — Windows 10/11 (64-bit) only. Extract the ZIP and run `FieldRecorder.exe`; no Python or separate install required. See [Installation](#installation) for details.
+**Download:** [Field Recorder v1.1.0 for Windows](https://github.com/Bureau-of-Applied-Science/bas-field-recorder/releases/download/v1.1.0/FieldRecorder-v1.1.0-windows.zip) — Windows 10/11 (64-bit) only. Extract the ZIP and run `FieldRecorder.exe`; no Python or separate install required. See [Installation](#installation) for details.
 
 ---
 
@@ -114,8 +114,8 @@ Linux: `~/.local/share/bureau-of-applied-science/`
 
 Download the latest release:
 
-- Direct: **[FieldRecorder-v1.1.0-windows.zip](https://github.com/erronjason/bas-field-recorder/releases/download/v1.1.0/FieldRecorder-v1.1.0-windows.zip)** (v1.1.0)
-- Or browse every build on the [Releases page](https://github.com/erronjason/bas-field-recorder/releases/latest).
+- Direct: **[FieldRecorder-v1.1.0-windows.zip](https://github.com/Bureau-of-Applied-Science/bas-field-recorder/releases/download/v1.1.0/FieldRecorder-v1.1.0-windows.zip)** (v1.1.0)
+- Or browse every build on the [Releases page](https://github.com/Bureau-of-Applied-Science/bas-field-recorder/releases/latest).
 
 Extract the ZIP and run `FieldRecorder.exe`. No Python or separate install required.
 
@@ -128,7 +128,7 @@ The wizard can be re-run at any time from **Settings → Service → Reinstall t
 **Requires:** Python 3.10+.
 
 ```bash
-git clone git@github.com:erronjason/bas-field-recorder.git
+git clone git@github.com:Bureau-of-Applied-Science/bas-field-recorder.git
 cd bas-field-recorder
 pip install -r requirements.txt
 python recorder_gui.py
