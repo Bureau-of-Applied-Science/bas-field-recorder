@@ -5,7 +5,7 @@ Captures calls and meetings as structured records.
 
 Windows tray application. On-device transcription by default.
 
-**Download:** [Field Recorder v1.0.0 for Windows](https://github.com/erronjason/bas-field-recorder/releases/download/v1.0.0/FieldRecorder-v1.0.0-windows.zip) — Windows 10/11 (64-bit) only. Extract the ZIP and run `FieldRecorder.exe`; no Python or separate install required. See [Installation](#installation) for details.
+**Download:** [Field Recorder v1.1.0 for Windows](https://github.com/erronjason/bas-field-recorder/releases/download/v1.1.0/FieldRecorder-v1.1.0-windows.zip) — Windows 10/11 (64-bit) only. Extract the ZIP and run `FieldRecorder.exe`; no Python or separate install required. See [Installation](#installation) for details.
 
 ---
 
@@ -114,7 +114,7 @@ Linux: `~/.local/share/bureau-of-applied-science/`
 
 Download the latest release:
 
-- Direct: **[FieldRecorder-v1.0.0-windows.zip](https://github.com/erronjason/bas-field-recorder/releases/download/v1.0.0/FieldRecorder-v1.0.0-windows.zip)** (v1.0.0)
+- Direct: **[FieldRecorder-v1.1.0-windows.zip](https://github.com/erronjason/bas-field-recorder/releases/download/v1.1.0/FieldRecorder-v1.1.0-windows.zip)** (v1.1.0)
 - Or browse every build on the [Releases page](https://github.com/erronjason/bas-field-recorder/releases/latest).
 
 Extract the ZIP and run `FieldRecorder.exe`. No Python or separate install required.
