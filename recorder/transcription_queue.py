@@ -35,6 +35,7 @@ class QueuedJob:
     # GUI-managed fields captured from the stub before the transcriber
     # overwrites the JSON; restored once the job finishes.
     gui_snapshot: Optional[dict] = None
+    kind: str = "transcribe"  # transcribe | analyze
 
 
 # Fields owned by the GUI that the transcriber must not clobber.
@@ -124,6 +125,46 @@ class TranscriptionQueue(QObject):
         self.queue_updated.emit()
         return job_id
 
+    def enqueue_analysis(self, audio_path: Path, settings: "Settings") -> Optional[str]:
+        """Queue emotion analysis of a transcribed record.
+
+        Returns None when the service is not ready or the record already has a
+        job in flight.
+        """
+        if not self._server.is_ready():
+            return None
+        if any(j.audio_path == str(audio_path) and j.status in ("queued", "running")
+               for j in self._jobs.values()):
+            return None
+        record_path = audio_path.with_suffix(".json")
+        record = json_store.load(record_path)
+        if not record.get("segments"):
+            return None
+
+        name = record.get("display_name") or audio_path.stem
+        result_path = json_store.analysis_result_path(audio_path)
+        result_path.unlink(missing_ok=True)
+        resp = self._server.post("/analyze", body={
+            "audio_path": str(audio_path),
+            "record_path": str(record_path),
+            "result_path": str(result_path),
+            "language": settings.language or "en",
+            "listen": settings.analysis_listen,
+            "writer": settings.analysis_writer,
+            "display_name": name,
+        })
+        job_id = (resp or {}).get("job_id")
+        if not job_id:
+            return None
+        self._jobs[job_id] = QueuedJob(
+            job_id=job_id, audio_path=str(audio_path), display_name=name, kind="analyze",
+        )
+        self.queue_updated.emit()
+        return job_id
+
+    def job(self, job_id: str) -> Optional[QueuedJob]:
+        return self._jobs.get(job_id)
+
     def cancel_job(self, job_id: str, parent_widget=None) -> None:
         """Cancel a job with a user-facing warning for running jobs."""
         job = self._jobs.get(job_id)
@@ -131,10 +172,11 @@ class TranscriptionQueue(QObject):
             return
 
         if job.status == "running":
+            noun = "analysis" if job.kind == "analyze" else "transcription"
             reply = QMessageBox.warning(
                 parent_widget,
-                "Cancel transcription",
-                "Cancelling a running transcription discards all progress.\n"
+                f"Cancel {noun}",
+                f"Cancelling a running {noun} discards all progress.\n"
                 "The audio file is not affected.\n\nCancel anyway?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
@@ -194,9 +236,10 @@ class TranscriptionQueue(QObject):
                 # re-attached). Reload the crash-fallback snapshot from disk so
                 # name/notes can still be restored when the job finishes.
                 audio_path = sj.get("audio_path", "")
+                kind = sj.get("kind", "transcribe")
                 snapshot = (
                     json_store.read_gui_snapshot(Path(audio_path))
-                    if audio_path
+                    if audio_path and kind == "transcribe"
                     else {}
                 )
                 local = QueuedJob(
@@ -206,6 +249,7 @@ class TranscriptionQueue(QObject):
                     status=status,
                     error=sj.get("error"),
                     gui_snapshot=snapshot or None,
+                    kind=kind,
                 )
                 self._jobs[job_id] = local
                 changed = True
@@ -245,6 +289,14 @@ class TranscriptionQueue(QObject):
         """
         audio_path = Path(job.audio_path)
         json_path = audio_path.with_suffix(".json")
+        if job.kind == "analyze":
+            result = json_store.analysis_result_path(audio_path)
+            # Absent means an earlier poll or startup already collected it.
+            if result.exists() and not json_store.merge_analysis(result, json_path):
+                self.job_error.emit(job.job_id, "The transcript changed during analysis. Run it again.")
+                return
+            self.job_done.emit(job.job_id)
+            return
         snapshot = job.gui_snapshot or json_store.read_gui_snapshot(audio_path)
         if json_path.exists() and snapshot:
             try:
@@ -257,5 +309,5 @@ class TranscriptionQueue(QObject):
 
     def _clear_snapshot(self, job: QueuedJob) -> None:
         job.gui_snapshot = None
-        if job.audio_path:
+        if job.audio_path and job.kind == "transcribe":
             json_store.clear_gui_snapshot(Path(job.audio_path))

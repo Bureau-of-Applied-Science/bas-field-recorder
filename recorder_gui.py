@@ -35,6 +35,7 @@ def main() -> None:
 
     # ── Restore name/notes from any transcription interrupted by a crash ─
     json_store.reconcile_gui_snapshots()
+    json_store.reconcile_analysis_results()
 
     # ── First-run setup wizard ────────────────────────────────────────
     if not backend_ready():

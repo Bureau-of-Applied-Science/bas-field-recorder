@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot, Qt
+from PySide6.QtGui import QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QTextEdit,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -89,6 +91,7 @@ class RecordingDetail(QWidget):
         self._audio_path: Optional[Path] = None
         self._transcript_mode: str = "timestamps"
         self._notes_dirty: bool = False
+        self._show_analysis: bool = False
         self._preserve_session: bool = False
 
         self._load_thread: Optional[QThread] = None
@@ -154,6 +157,9 @@ class RecordingDetail(QWidget):
         self._btn_retranscribe = QPushButton("Retranscribe")
         self._btn_retranscribe.clicked.connect(self._on_retranscribe)
         toolbar.addWidget(self._btn_retranscribe)
+        self._btn_analyze = QPushButton("Analyze emotion")
+        self._btn_analyze.clicked.connect(self._on_analyze)
+        toolbar.addWidget(self._btn_analyze)
         self._btn_reveal = QPushButton("Reveal")
         self._btn_reveal.clicked.connect(self._on_reveal)
         toolbar.addWidget(self._btn_reveal)
@@ -177,8 +183,14 @@ class RecordingDetail(QWidget):
 
         # Transcript section
         transcript_header = QHBoxLayout()
-        transcript_header.addWidget(_section_label("Transcript"))
+        self._view_label = _section_label("Transcript")
+        transcript_header.addWidget(self._view_label)
         transcript_header.addStretch()
+        self._btn_view = QPushButton("Analysis")
+        self._btn_view.setProperty("role", "mode-toggle")
+        self._btn_view.clicked.connect(self._toggle_view)
+        self._btn_view.hide()
+        transcript_header.addWidget(self._btn_view)
         self._btn_mode = QPushButton("Timestamps")
         self._btn_mode.setProperty("role", "mode-toggle")
         self._btn_mode.clicked.connect(self._toggle_transcript_mode)
@@ -190,6 +202,12 @@ class RecordingDetail(QWidget):
         self._transcript.setReadOnly(True)
         self._transcript.setProperty("role", "transcript")
         content_v.addWidget(self._transcript, stretch=1)
+
+        self._report_view = QTextEdit()
+        self._report_view.setReadOnly(True)
+        self._report_view.setProperty("role", "transcript")
+        self._report_view.hide()
+        content_v.addWidget(self._report_view, stretch=1)
 
         # Notes section
         content_v.addWidget(_section_label("Notes"))
@@ -246,6 +264,7 @@ class RecordingDetail(QWidget):
 
         self._save_notes_immediate()
         self._player_bar.release()
+        self._show_analysis = False
         self._record_id = record_id
         self._json_path = json_path
         self._audio_path = json_store.audio_path_for(json_path)
@@ -328,10 +347,10 @@ class RecordingDetail(QWidget):
         if not preserve and self._audio_path and self._audio_path.exists():
             self._player_bar.load(self._audio_path, data.get("duration_seconds"))
 
-        # Transcript
+        # Transcript (or the analysis, if that is the view in use)
         self._transcript_mode = "timestamps"
         self._btn_mode.setText("Reading")
-        self._transcript.setPlainText(transcript)
+        self._render_view(transcript)
 
         # Notes — preserve the live editor (and cursor) on an in-place refresh;
         # the user's notes were already persisted before the reload
@@ -391,8 +410,7 @@ class RecordingDetail(QWidget):
             self._data["speaker_names"] = dlg.result_names
             self._persist(speaker_names=dlg.result_names)
             # Refresh transcript with new names
-            transcript = _build_transcript(self._data, mode=self._transcript_mode)
-            self._transcript.setPlainText(transcript)
+            self._render_view()
 
     def _on_retranscribe(self) -> None:
         if not self._json_path or not self._audio_path:
@@ -423,6 +441,82 @@ class RecordingDetail(QWidget):
         from .settings import Settings
         settings = Settings.load()
         self._queue.enqueue(self._audio_path, settings)
+
+    # ------------------------------------------------------------------
+    # Emotion analysis
+    # ------------------------------------------------------------------
+
+    def _report(self) -> str:
+        return ((self._data.get("analysis") or {}).get("report") or "").strip()
+
+    def _render_view(self, transcript: Optional[str] = None) -> None:
+        report = self._report()
+        if not report:
+            self._show_analysis = False
+        self._btn_view.setVisible(bool(report))
+        self._btn_view.setText("Transcript" if self._show_analysis else "Analysis")
+        self._view_label.setText("ANALYSIS" if self._show_analysis else "TRANSCRIPT")
+        self._btn_mode.setVisible(not self._show_analysis)
+        self._transcript.setVisible(not self._show_analysis)
+        self._report_view.setVisible(self._show_analysis)
+        if self._show_analysis:
+            # The report holds model-written text: no raw HTML, and no images,
+            # which would make Qt open whatever path the text names.
+            self._report_view.document().setMarkdown(
+                report.replace("![", "["),
+                QTextDocument.MarkdownFeature.MarkdownNoHTML
+                | QTextDocument.MarkdownFeature.MarkdownDialectGitHub,
+            )
+            # Qt sets headings flush against the text above them.
+            block = self._report_view.document().begin().next()
+            while block.isValid():
+                fmt = block.blockFormat()
+                if fmt.headingLevel():
+                    fmt.setTopMargin(16)
+                    fmt.setBottomMargin(6)
+                    QTextCursor(block).setBlockFormat(fmt)
+                block = block.next()
+        else:
+            if transcript is None:
+                transcript = _build_transcript(self._data, mode=self._transcript_mode)
+            self._transcript.setPlainText(transcript)
+
+    def _toggle_view(self) -> None:
+        self._show_analysis = not self._show_analysis
+        self._render_view()
+
+    def _on_analyze(self) -> None:
+        if not self._json_path or not self._audio_path:
+            return
+        if not (self._data.get("segments") or []):
+            QMessageBox.information(self, "Not transcribed", "Transcribe this record first.")
+            return
+
+        from .settings import Settings
+        from .setup_wizard import AnalysisInstall, analysis_ready, backend_ready
+        if not backend_ready():
+            QMessageBox.information(
+                self, "Service not installed",
+                "Install the on-device transcription service first (Settings, Service).")
+            return
+        if not analysis_ready():
+            reply = QMessageBox.question(
+                self, "Analysis components",
+                "Emotion analysis needs extra components. Model weights (several GB) "
+                "download on first use.\n\nInstall now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            if AnalysisInstall(self).exec() != AnalysisInstall.DialogCode.Accepted:
+                return
+
+        self._save_notes_immediate()
+        if self._queue.enqueue_analysis(self._audio_path, Settings.load()) is None:
+            QMessageBox.information(
+                self, "Not queued",
+                "The service is not ready, or this record already has a job in progress. "
+                "If you just updated Field Recorder, restart it.")
 
     def _on_reveal(self) -> None:
         if not self._audio_path:
@@ -495,9 +589,7 @@ class RecordingDetail(QWidget):
             self._transcript_mode = "timestamps"
             self._btn_mode.setText("Reading")
         if self._data:
-            self._transcript.setPlainText(
-                _build_transcript(self._data, mode=self._transcript_mode)
-            )
+            self._render_view()
 
     # ------------------------------------------------------------------
     # Notes auto-save

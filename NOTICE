@@ -76,6 +76,17 @@ PyTorch
   License:   BSD-3-Clause
   Source:    https://github.com/pytorch/pytorch
 
+FunASR, ModelScope (optional, emotion analysis)
+  Source:    https://github.com/modelscope/FunASR
+             https://github.com/modelscope/modelscope
+
+Emotion analysis model weights (optional, downloaded on first use; each is
+governed by the terms on its own model card):
+  SenseVoiceSmall, emotion2vec+ large   FunASR model license
+  cardiffnlp/twitter-roberta-base-sentiment-latest
+  Gemma 4 E4B (run by llama.cpp, installed separately)
+  The write-up model selected in Ollama (installed separately)
+
 FastAPI
   License:   MIT
   Source:    https://github.com/tiangolo/fastapi

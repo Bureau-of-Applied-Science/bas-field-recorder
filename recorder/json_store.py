@@ -218,6 +218,47 @@ def reconcile_gui_snapshots() -> None:
         # snapshot so the queue's re-attach path can restore it on completion.
 
 
+# ---------------------------------------------------------------------------
+# Emotion analysis results
+#
+# The job writes its result to tmp/; the GUI, as the only writer of records,
+# merges it into the record under "analysis". Living inside the record means
+# delete and retention remove it too, and retranscription drops it.
+# ---------------------------------------------------------------------------
+
+def analysis_result_path(audio_path: Path) -> Path:
+    from . import user_data
+    return user_data.tmp_dir() / f"{audio_path.stem}.analysis.json"
+
+
+def merge_analysis(result_path: Path, json_path: Path) -> bool:
+    """Attach a finished analysis to its record. Always consumes the result.
+
+    Returns False when the result is unreadable, the record is gone, or the
+    transcript changed while the analysis was running.
+    """
+    result, record = load(result_path), load(json_path)
+    result_path.unlink(missing_ok=True)
+
+    def key(items):
+        return [(float(s.get("start", 0.0)), float(s.get("end", 0.0)),
+                 s.get("speaker", ""), (s.get("text") or "").strip()) for s in items]
+
+    if not result or not record or key(result.get("rows") or []) != key(record.get("segments") or []):
+        return False
+    record["analysis"] = result
+    _write(json_path, record)
+    return True
+
+
+def reconcile_analysis_results() -> None:
+    """Merge results left behind if the app closed before collecting them."""
+    from . import user_data
+    for path in user_data.tmp_dir().glob("*.analysis.json"):
+        stem = path.name[: -len(".analysis.json")]
+        merge_analysis(path, user_data.records_dir() / f"{stem}.json")
+
+
 def migrate_existing_records() -> None:
     """Backfill record_id and duration_seconds on pre-Revision-1 records."""
     from . import user_data

@@ -19,7 +19,7 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QThread, Signal, Slot
+from PySide6.QtCore import QProcess, QThread, Signal, Slot
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -85,6 +85,13 @@ _STACK = [
 ]
 
 
+# Optional add-on for emotion analysis. Installed alongside the pins above so
+# pip cannot move them.
+_ANALYSIS_STACK = [
+    "funasr>=1.4.29,<1.5",
+    "modelscope>=1.40,<2",
+]
+
 # ---------------------------------------------------------------------------
 # Path helpers
 # ---------------------------------------------------------------------------
@@ -121,6 +128,70 @@ def detect_cuda() -> bool:
 def backend_ready() -> bool:
     """Return True if the embedded Python looks usable."""
     return _python_exe().exists()
+
+
+def analysis_ready() -> bool:
+    """Return True if the emotion analysis packages are installed."""
+    site = (_python_dir() / "Lib" / "site-packages")
+    return (site / "funasr").is_dir() and (site / "modelscope").is_dir()
+
+
+def analysis_install_command() -> list[str]:
+    return [str(_python_exe()), "-m", "pip", "install",
+            "torch==2.8.0", "torchaudio==2.8.0", *_STACK, *_ANALYSIS_STACK]
+
+
+class AnalysisInstall(QDialog):
+    """Adds the analysis packages to an existing backend.
+
+    Deliberately separate from SetupWizard, whose cancel path deletes the whole
+    runtime.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Field Recorder - Analysis components")
+        self.setMinimumWidth(460)
+        layout = QVBoxLayout(self)
+        self._label = QLabel("Installing analysis components. This can take several minutes.")
+        self._label.setWordWrap(True)
+        layout.addWidget(self._label)
+        self._bar = QProgressBar()
+        self._bar.setRange(0, 0)
+        layout.addWidget(self._bar)
+        self._button = QPushButton("Cancel")
+        self._button.clicked.connect(self.reject)
+        layout.addWidget(self._button)
+
+        self._proc = QProcess(self)
+        self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self._proc.finished.connect(self._on_finished)
+        self._output = b""
+        self._proc.readyReadStandardOutput.connect(self._drain)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        cmd = analysis_install_command()
+        self._proc.start(cmd[0], cmd[1:])
+
+    def reject(self) -> None:
+        if self._proc.state() != QProcess.ProcessState.NotRunning:
+            self._proc.finished.disconnect(self._on_finished)
+            self._proc.kill()
+            self._proc.waitForFinished(3000)
+        super().reject()
+
+    def _drain(self) -> None:
+        self._output = (self._output + bytes(self._proc.readAllStandardOutput()))[-1500:]
+
+    def _on_finished(self, code: int, _status) -> None:
+        self._drain()
+        if code == 0:
+            self.accept()
+            return
+        self._bar.hide()
+        self._label.setText("Installation failed:\n" + self._output.decode(errors="replace"))
+        self._button.setText("Close")
 
 
 # ---------------------------------------------------------------------------

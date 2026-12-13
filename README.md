@@ -264,7 +264,7 @@ It is a local process speaking over **stdio**. It opens no port and makes no net
 }
 ```
 
-Restart the client afterward. Requires `pip install mcp`; the GUI need not be running.
+Restart the client afterward. Requires `pip install "mcp<2"`; the GUI need not be running.
 
 ### Tools
 
@@ -273,6 +273,7 @@ Restart the client afterward. Requires `pip install mcp`; the GUI need not be ru
 | `search_records` | Filter by name, transcript text, date range, or speaker. Returns summaries |
 | `get_record` | One full record, including transcript segments |
 | `get_transcript` | Transcript text - `timestamps` or `reading` |
+| `get_analysis` | Emotion analysis report and flagged moments, when one has been run |
 | `list_participants` | Everyone across the store, with record counts |
 | `import_audio` | Copy an audio file into the store as a new record |
 | `set_notes` | Replace a record's notes |
@@ -294,6 +295,34 @@ Pre-written entry points for common workflows, for clients that surface MCP prom
 | `weekly_digest` | `from_date` (optional) | What was recorded in the last 7 days, or since a given date |
 
 A prompt is instructions, not data - each one directs the assistant to call the tools above and report only what they return. None of them are permitted to invent facts about a record.
+
+---
+
+## Emotion analysis
+
+Open a transcribed record and press **Analyze emotion**. Everything runs on your machine, one model at a time, sized for 8 GB of VRAM.
+
+1. Two voice models (SenseVoice, emotion2vec+) and a text-only sentiment model (English) read each transcript segment.
+2. Pitch, loudness and speech rate are compared with that speaker's own norm.
+3. Conflicts are flagged, for example positive words in a negative voice.
+4. Gemma 4 listens again to the flagged moments. Needs `llama-server` from a recent [llama.cpp](https://github.com/ggml-org/llama.cpp) release, on PATH or in `%APPDATA%\BureauOfAppliedScience\instruments\field-recorder\llama.cpp\`.
+5. A local model writes the report. Needs [Ollama](https://ollama.com) and `ollama pull qwen3.5:9b-q4_K_M`.
+
+Steps 4 and 5 are skipped, and noted in the report, when those tools are absent. The first run offers to install the extra Python packages, and model weights download on first use.
+
+The result is stored inside the record under `analysis`, so deleting a record or retention removes it, and retranscribing clears it. The MCP server exposes it as `get_analysis`. Options are under **Settings → Analysis**.
+
+**Your own analyzers:** drop a file in `...\instruments\field-recorder\analyzers\`. It runs with the service's permissions, so only add code you trust.
+
+```python
+from emotion import analyzer
+
+@analyzer("silence")
+def silence(utts, clips, context):
+    return [{"quiet_fraction": round(float((abs(x) < 0.01).mean()), 2)} for x in clips]
+```
+
+Emotion labels are estimates. Use them to decide what to listen to again, not to conclude how someone felt.
 
 ---
 

@@ -22,4 +22,4 @@ fastapi>=0.111.0
 uvicorn[standard]>=0.29.0
 
 # Phase 5 — MCP server over the records store (bas_records_mcp.py)
-mcp>=1.28
+mcp>=1.28,<2

@@ -8,6 +8,7 @@ Endpoints
 ---------
 GET  /health
 POST /jobs           enqueue a new transcription job
+POST /analyze        enqueue emotion analysis of a transcribed record
 GET  /jobs           list all jobs
 GET  /jobs/{id}      get one job
 DELETE /jobs/{id}    cancel queued or running job
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import multiprocessing as mp
+import subprocess
 import sys
 import tempfile
 import threading
@@ -67,6 +69,8 @@ class Job:
         self.display_name = display_name
         self.status: JobStatus = "queued"
         self.error: Optional[str] = None
+        self.kind = "transcribe"
+        self.analysis: Optional[dict] = None  # arguments for kind == "analyze"
 
     def to_dict(self) -> dict:
         return {
@@ -75,6 +79,7 @@ class Job:
             "audio_path": self.audio_path,
             "display_name": self.display_name,
             "error": self.error,
+            "kind": self.kind,
         }
 
 
@@ -156,6 +161,51 @@ def _transcription_subprocess(
         raise SystemExit(1)
 
 
+def _analysis_subprocess(analysis: dict, error_file: str) -> None:
+    """Emotion analysis, isolated like transcription so VRAM is returned."""
+    failed: list = []
+
+    def _run() -> None:
+        try:
+            import json
+            import sys as _sys
+            _sys.path.insert(0, str(Path(__file__).parent))
+            import emotion
+
+            args = dict(analysis)
+            result_path = Path(args.pop("result_path"))
+            result = emotion.analyze(**args)
+            tmp = result_path.with_name(result_path.name + ".part")
+            tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(result_path)
+        except Exception as exc:  # noqa: BLE001
+            import traceback
+            Path(error_file).write_text(
+                f"{exc}\n\n{traceback.format_exc()}", encoding="utf-8"
+            )
+            failed.append(True)
+
+    threading.stack_size(64 * 1024 * 1024)
+    worker = threading.Thread(target=_run)
+    worker.start()
+    worker.join()
+
+    if failed:
+        raise SystemExit(1)
+
+
+def _kill_tree(proc) -> None:
+    """Stop a job and anything it started (analysis runs llama-server)."""
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    elif proc.is_alive():
+        proc.terminate()
+
+
 # ---------------------------------------------------------------------------
 # Worker thread — picks jobs from queue and runs them serially
 # ---------------------------------------------------------------------------
@@ -181,9 +231,11 @@ def _worker_loop() -> None:
         error_file = tempfile.mktemp(suffix="_dt_error.txt")
 
         ctx = mp.get_context("spawn")
-        proc = ctx.Process(
-            target=_transcription_subprocess,
-            args=(
+        if job.kind == "analyze":
+            target, args = _analysis_subprocess, (job.analysis, error_file)
+        else:
+            target = _transcription_subprocess
+            args = (
                 job.audio_path,
                 job.backend,
                 job.model,
@@ -193,9 +245,8 @@ def _worker_loop() -> None:
                 job.api_key,
                 job.workspace_path,
                 error_file,
-            ),
-            daemon=True,
-        )
+            )
+        proc = ctx.Process(target=target, args=args, daemon=True)
 
         with _lock:
             _current_proc = proc
@@ -272,6 +323,40 @@ def create_job(req: JobRequest):
     return {"job_id": job.job_id, "status": "queued"}
 
 
+class AnalyzeRequest(BaseModel):
+    # No URLs or executable paths here on purpose: this API is unauthenticated.
+    audio_path: str
+    record_path: str
+    result_path: str
+    language: str = "en"
+    listen: int = 12
+    writer: str = "qwen3.5:9b-q4_K_M"
+    display_name: str = ""
+
+
+@app.post("/analyze", status_code=201)
+def create_analysis(req: AnalyzeRequest):
+    job = Job(
+        audio_path=req.audio_path, workspace_path="", backend="local", model="",
+        language=req.language, speakers=None, hf_token=None, api_key=None,
+        display_name=req.display_name,
+    )
+    job.kind = "analyze"
+    job.analysis = {
+        "record_path": req.record_path,
+        "audio_path": req.audio_path,
+        "result_path": req.result_path,
+        "language": req.language,
+        "listen_count": max(0, min(req.listen, 50)),
+        "writer": req.writer,
+    }
+    with _lock:
+        _jobs[job.job_id] = job
+        _queue.append(job.job_id)
+    _worker_event.set()
+    return {"job_id": job.job_id, "status": "queued"}
+
+
 @app.get("/jobs")
 def list_jobs():
     with _lock:
@@ -311,7 +396,7 @@ def cancel_job(job_id: str):
             return {"cancelled": False, "reason": f"Job is {j.status}"}
 
     if proc and proc.is_alive():
-        proc.terminate()
+        _kill_tree(proc)
         proc.join(timeout=5)
         if proc.is_alive():
             proc.kill()
@@ -343,6 +428,10 @@ def shutdown():
     def _stop():
         import time
         time.sleep(0.15)
+        with _lock:
+            proc = _current_proc
+        if proc and proc.is_alive():
+            _kill_tree(proc)
         sys.exit(0)
 
     threading.Thread(target=_stop, daemon=True).start()

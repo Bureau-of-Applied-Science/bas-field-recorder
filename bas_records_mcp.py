@@ -66,6 +66,7 @@ def _summary(json_path: Path, data: dict) -> dict:
         "created_at": data.get("created_at"),
         "duration_seconds": data.get("duration_seconds"),
         "transcribed": bool(data.get("segments")),
+        "emotion_analyzed": bool(data.get("analysis")),
         "speakers_detected": data.get("speakers_detected"),
         "retain": bool(data.get("retain")),
         "source": (data.get("source") or {}).get("application"),
@@ -208,6 +209,37 @@ def get_transcript(record_id: str, mode: str = "timestamps") -> str:
         raise ValueError(f"mode must be one of {list(MODES)}, got {mode!r}.")
     _, data = _find(record_id)
     return build_transcript(data, mode)
+
+
+@mcp.tool()
+def get_analysis(record_id: str) -> dict:
+    """Return a record's on-device emotion analysis, if one has been run.
+
+    The labels are model estimates from voice and words, not facts about how
+    anyone felt. Report them as estimates and cite timestamps.
+
+    Args:
+        record_id: The record's stable UUID.
+    """
+    _, data = _find(record_id)
+    analysis = data.get("analysis") or {}
+    names = data.get("speaker_names") or {}
+    moments = [
+        {
+            "start": r["start"],
+            "speaker": (names.get(r.get("speaker", "")) or "").strip() or r.get("speaker", ""),
+            "text": r.get("text", ""),
+            "flags": r.get("flags", []),
+            "heard": r.get("heard"),
+        }
+        for r in analysis.get("rows", []) if r.get("flags")
+    ]
+    return {
+        "record_id": record_id,
+        "analyzed": bool(analysis),
+        "report": analysis.get("report", ""),
+        "flagged_moments": moments,
+    }
 
 
 @mcp.tool()

@@ -239,7 +239,8 @@ QLineEdit[role="search"] {
     padding: 6px 8px;
 }
 
-QPlainTextEdit[role="transcript"] {
+QPlainTextEdit[role="transcript"],
+QTextEdit[role="transcript"] {
     background-color: #1F1C18;
     border: none;
     padding: 16px;

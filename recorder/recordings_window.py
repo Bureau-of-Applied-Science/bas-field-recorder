@@ -288,7 +288,7 @@ class RecordingsWindow(QMainWindow):
         noun = "record" if n == 1 else "records"
         self._queue_indicator.setToolTip(
             f"Transcription queue paused — {n} {noun}" if paused
-            else f"Transcribing {n} {noun}"
+            else f"Processing {n} {noun}"
         )
         self._queue_indicator.show()
 

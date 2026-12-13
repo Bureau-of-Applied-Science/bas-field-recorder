@@ -404,15 +404,24 @@ class SystemTrayApp(QSystemTrayIcon):
 
     @Slot(str)
     def _on_job_done(self, job_id: str) -> None:
-        self.showMessage("Transcription complete", "Record transcribed.", msecs=3000)
+        job = self._queue.job(job_id)
+        if job and job.kind == "analyze":
+            self.showMessage("Analysis complete", "Emotion analysis added to the record.", msecs=3000)
+        else:
+            self.showMessage("Transcription complete", "Record transcribed.", msecs=3000)
         self._refresh_tooltip()
         if self._recordings_window:
-            job = self._queue._jobs.get(job_id)
             self._recordings_window.on_transcription_done(job.audio_path if job else "")
+        if job and job.kind == "transcribe" and self._settings.auto_analyze:
+            from .setup_wizard import analysis_ready
+            if analysis_ready():
+                self._queue.enqueue_analysis(Path(job.audio_path), self._settings)
 
     @Slot(str, str)
     def _on_job_error(self, job_id: str, error: str) -> None:
-        self.showMessage("Transcription failed", error[:120], msecs=4000)
+        job = self._queue.job(job_id)
+        title = "Analysis failed" if job and job.kind == "analyze" else "Transcription failed"
+        self.showMessage(title, error[:120], msecs=4000)
         self._refresh_tooltip()
 
     # ------------------------------------------------------------------

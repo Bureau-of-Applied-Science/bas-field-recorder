@@ -52,6 +52,11 @@ class Settings:
     auto_transcribe: bool = True
     cloud_consent_given: bool = False
 
+    # Emotion analysis (always on-device)
+    auto_analyze: bool = False
+    analysis_listen: int = 12                       # moments re-heard, 0 = off
+    analysis_writer: str = "qwen3.5:9b-q4_K_M"      # Ollama model
+
     # Hotkeys
     hotkey_start_stop: str = DEFAULT_HOTKEYS["start_stop"]
     hotkey_pause_resume: str = DEFAULT_HOTKEYS["pause_resume"]
@@ -120,6 +125,7 @@ class SettingsWindow(QDialog):
         tabs = QTabWidget()
         tabs.addTab(self._make_recording_tab(), "Recording")
         tabs.addTab(self._make_transcription_tab(), "Transcription")
+        tabs.addTab(self._make_analysis_tab(), "Analysis")
         tabs.addTab(self._make_hotkeys_tab(), "Hotkeys")
         tabs.addTab(self._make_server_tab(), "Service")
         tabs.addTab(self._make_data_tab(), "Data")
@@ -217,6 +223,43 @@ class SettingsWindow(QDialog):
         self._auto_cb = QCheckBox("Automatically transcribe after recording stops")
         self._auto_cb.setChecked(self._settings.auto_transcribe)
         form.addRow(self._auto_cb)
+
+        layout.addWidget(group)
+        layout.addStretch()
+        return tab
+
+    # ------------------------------------------------------------------
+    # Analysis tab
+    # ------------------------------------------------------------------
+
+    def _make_analysis_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        group = QGroupBox("Emotion analysis (on-device)")
+        form = QFormLayout(group)
+        form.setContentsMargins(12, 12, 12, 12)
+
+        self._auto_analyze_cb = QCheckBox("Analyze each record after it is transcribed")
+        self._auto_analyze_cb.setChecked(self._settings.auto_analyze)
+        form.addRow(self._auto_analyze_cb)
+
+        self._listen_spin = QSpinBox()
+        self._listen_spin.setRange(0, 50)
+        self._listen_spin.setSpecialValueText("Off")
+        self._listen_spin.setValue(self._settings.analysis_listen)
+        form.addRow("Flagged moments to re-hear:", self._listen_spin)
+
+        self._writer_edit = QLineEdit(self._settings.analysis_writer)
+        form.addRow("Ollama model for the write-up:", self._writer_edit)
+
+        note = QLabel(
+            "Re-hearing needs llama.cpp (llama-server). The write-up needs Ollama with "
+            "the model above pulled. Without them you still get the flagged moments."
+        )
+        note.setProperty("role", "metadata")
+        note.setWordWrap(True)
+        form.addRow(note)
 
         layout.addWidget(group)
         layout.addStretch()
@@ -391,6 +434,11 @@ class SettingsWindow(QDialog):
         s.hf_token = self._hf_edit.text().strip()
         s.assemblyai_api_key = self._aai_edit.text().strip()
         s.auto_transcribe = self._auto_cb.isChecked()
+
+        # Analysis
+        s.auto_analyze = self._auto_analyze_cb.isChecked()
+        s.analysis_listen = self._listen_spin.value()
+        s.analysis_writer = self._writer_edit.text().strip() or "qwen3.5:9b-q4_K_M"
 
         # Hotkeys — validate first
         old_hk = {
