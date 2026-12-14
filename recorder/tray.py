@@ -407,19 +407,37 @@ class SystemTrayApp(QSystemTrayIcon):
         job = self._queue.job(job_id)
         if job and job.kind == "analyze":
             self.showMessage("Analysis complete", "Emotion analysis added to the record.", msecs=3000)
-        else:
+        elif not job or job.kind == "transcribe":
             self.showMessage("Transcription complete", "Record transcribed.", msecs=3000)
         self._refresh_tooltip()
         if self._recordings_window:
             self._recordings_window.on_transcription_done(job.audio_path if job else "")
-        if job and job.kind == "transcribe" and self._settings.auto_analyze:
-            from .setup_wizard import analysis_ready
-            if analysis_ready():
+        if not job:
+            return
+        if job.kind == "transcribe":
+            # Match voices first (quick), so a split speaker is merged before
+            # the analysis builds each person's usual from their speech.
+            then_analyze = self._auto_analyze_ready()
+            if self._queue.enqueue_voices(Path(job.audio_path), then_analyze) is None and then_analyze:
                 self._queue.enqueue_analysis(Path(job.audio_path), self._settings)
+        elif job.kind == "voices" and job.then_analyze:
+            self._queue.enqueue_analysis(Path(job.audio_path), self._settings)
+
+    def _auto_analyze_ready(self) -> bool:
+        if not self._settings.auto_analyze:
+            return False
+        from .setup_wizard import analysis_ready
+        return analysis_ready()
 
     @Slot(str, str)
     def _on_job_error(self, job_id: str, error: str) -> None:
         job = self._queue.job(job_id)
+        if job and job.kind == "voices":
+            # Not worth a balloon: speakers just stay as transcribed.
+            if job.then_analyze:
+                self._queue.enqueue_analysis(Path(job.audio_path), self._settings)
+            self._refresh_tooltip()
+            return
         title = "Analysis failed" if job and job.kind == "analyze" else "Transcription failed"
         self.showMessage(title, error[:120], msecs=4000)
         self._refresh_tooltip()

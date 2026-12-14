@@ -29,7 +29,7 @@ def _port_free(port: int) -> bool:
 
 
 CANDIDATE_PORTS = [7777, 7778, 7779, 7780]
-SERVICE_API = 2  # transcription_server.API_VERSION this GUI needs
+SERVICE_API = 3  # transcription_server.API_VERSION this GUI needs (3: /voices)
 
 
 class ServerManager(QObject):

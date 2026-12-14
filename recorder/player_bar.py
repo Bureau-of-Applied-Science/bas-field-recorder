@@ -43,6 +43,7 @@ class PlayerBar(QWidget):
         self._total_ms: int = 0
         self._dragging: bool = False
         self._loaded: bool = False
+        self._stop_at_ms: Optional[int] = None  # end of a span being played
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 4)
@@ -105,6 +106,7 @@ class PlayerBar(QWidget):
     def toggle(self) -> None:
         if not self._loaded:
             return
+        self._stop_at_ms = None
         if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self._player.pause()
         else:
@@ -123,8 +125,16 @@ class PlayerBar(QWidget):
         target = max(0, int(seconds * 1000))
         if self._total_ms:
             target = min(target, self._total_ms)
+        self._stop_at_ms = None
         self._player.setPosition(target)
         self._player.play()
+
+    def play_span(self, start: float, end: float) -> None:
+        """Play one stretch and stop (Identify speakers' sample clips)."""
+        if not self._loaded:
+            return
+        self.play_from(start)
+        self._stop_at_ms = int(max(end, start) * 1000)
 
     def is_loaded(self) -> bool:
         return self._loaded
@@ -135,6 +145,9 @@ class PlayerBar(QWidget):
 
     @Slot(int)
     def _on_position_changed(self, pos_ms: int) -> None:
+        if self._stop_at_ms is not None and pos_ms >= self._stop_at_ms:
+            self._stop_at_ms = None
+            self._player.pause()
         self._elapsed_lbl.setText(_fmt_ms(pos_ms))
         if not self._dragging and self._total_ms > 0:
             self._slider.setValue(int(pos_ms * 1000 // self._total_ms))

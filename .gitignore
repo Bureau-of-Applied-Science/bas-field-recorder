@@ -16,6 +16,7 @@ workspace/*
 # docs/ is closed by default. Un-ignore anything intended to ship.
 docs/*.md
 !docs/emotion_analysis.md
+!docs/speaker_cleanup.md
 
 # ── Secrets ──────────────────────────────────────────────────
 .env

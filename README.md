@@ -32,7 +32,7 @@ Double-click the tray icon to open **Records**.
 - **Left** — every record, newest first. Type in **Filter records** to search by name.
 - **Right** — the selected record. Press **Play** to listen, read the **Transcript** (toggle **Timestamps** / **Reading**), and edit **Notes** (saved as you type).
 - Click a record's name to rename it.
-- **Identify speakers** — put real names to `Speaker 1`, `Speaker 2`, …
+- **Identify speakers** — put real names to `Speaker 1`, `Speaker 2`, …, play a clip of each voice, and merge labels that are the same person. The transcriber often splits one person into several labels; after each transcription Field Recorder compares the voices, merges near-certain matches and suggests likely ones (see [Speakers](#speakers)).
 - **Retranscribe** — run transcription again, e.g. after changing the model or backend.
 - **Retention hold** — protect a record from the automatic cleanup policy.
 - **Reveal** / **Delete** — show the file on disk / remove the record.
@@ -275,6 +275,11 @@ It is a local process speaking over **stdio**. It opens no port and makes no net
 
 Restart the client afterward. Requires `pip install "mcp<2"`; the GUI need not be running.
 
+**Current limits** (improving these is a near-term priority):
+- `get_record` returns every transcript segment, and `get_transcript` has no paging. A multi-hour call can run past 100k tokens, so ask for the transcript only on shorter records.
+- Search returns matching records, not the passages or timestamps inside them.
+- Filtering by speaker only works for speakers you have named in **Identify speakers**.
+
 ### Tools
 
 | Tool | Purpose |
@@ -387,6 +392,8 @@ How it works, what it stores and how to tune it: [docs/emotion_analysis.md](docs
 - `format_revision` - increments only on breaking schema changes.
 - `source` - best-effort metadata about the capture context. Nulls are honest.
 - `speaker_names` - maps diarization labels (`SPEAKER_00`, …) to real identities. Populated by the operator after review.
+- `speaker_merges` - labels that are the same person as another label, e.g. `{"SPEAKER_17": "SPEAKER_02"}`. The transcript, the analysis and the MCP server read a merged label as the one it points to. The segments keep their original labels, so a merge can be undone.
+- `speaker_voices` - the voice comparison behind the merges: per label, talk time, a sample line, its closest voice and how close. Similarity scores only; no voiceprints are stored. Both are cleared by retranscribing, which assigns new labels.
 - `participants` - who was in the session. Distinct from `speaker_names`, which is the label map.
 - `retain` - when `true`, the record is excluded from any retention policy.
 
@@ -408,6 +415,18 @@ The transcription engine is installed at runtime and is governed by its own
 licenses. See [NOTICE](NOTICE) for the component list.
 
 ---
+
+## Speakers
+
+Speaker labels are detected from audio features. On long calls the transcriber often splits one person into several labels: across one set of real recordings, about 60% of labels held under 2% of the talk each.
+
+After each transcription, Field Recorder compares the voices behind the labels with the same speaker-recognition model the transcriber uses (about 10 to 40 seconds a record on a GPU):
+
+- **Near-certain matches are merged.** Over 0.8 similarity and well clear of any other voice. Undo in **Identify speakers**.
+- **Likely matches are suggested.** Over 0.6 and clear of the runner-up. Play the clip, then **Merge them** or leave it.
+- **Calls where everyone sounds alike** (all through one compressed line) get stricter cut-offs, usually meaning no merges.
+
+Records transcribed before this have a **Compare voices** button in **Identify speakers**. Merge before **Analyze emotion**, which builds each person's usual from all their speech; the Analysis view says when speakers changed after it ran. How the matching works and the measurements behind the cut-offs: [docs/speaker_cleanup.md](docs/speaker_cleanup.md).
 
 ## Accuracy
 

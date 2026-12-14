@@ -18,6 +18,7 @@ a = Analysis(
         ("transcription_server.py", "."),
         ("transcribe.py", "."),
         ("emotion.py", "."),
+        ("speakers.py", "."),
         # BAS wordmark SVGs rendered in the setup wizard header.
         ("recorder/resources/brand/BAS-landscape.svg", "recorder/resources/brand"),
         ("recorder/resources/brand/BAS-stacked.svg",   "recorder/resources/brand"),

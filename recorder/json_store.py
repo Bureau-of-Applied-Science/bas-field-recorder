@@ -288,12 +288,54 @@ def feedback_totals() -> dict:
     return totals
 
 
+def transcript_digest(segments) -> str:
+    """Identifies a transcript. Must match speakers.transcript_digest."""
+    import hashlib
+
+    def num(t) -> float:
+        try:
+            t = float(t)
+        except (TypeError, ValueError):
+            return 0.0
+        return t if math.isfinite(t) else 0.0
+
+    rows = [[round(num(s.get("start")), 2), round(num(s.get("end")), 2),
+             str(s.get("speaker", "")), str(s.get("text") or "").strip()] for s in segments or []]
+    return hashlib.sha1(json.dumps(rows, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def voices_result_path(audio_path: Path) -> Path:
+    from . import user_data
+    return user_data.tmp_dir() / f"{audio_path.stem}.voices.json"
+
+
+def merge_voices(result_path: Path, json_path: Path) -> bool:
+    """Attach a voice-matching result to its record. Always consumes the result.
+
+    Stores it as speaker_voices. The strong matches become speaker_merges
+    unless the record already has merges, which means the user (or an
+    earlier run) has decided them. Returns False when the transcript changed.
+    """
+    result, record = load(result_path), load(json_path)
+    result_path.unlink(missing_ok=True)
+    if not result or not record or result.get("digest") != transcript_digest(record.get("segments")):
+        return False
+    record["speaker_voices"] = result
+    if "speaker_merges" not in record:
+        record["speaker_merges"] = dict(result.get("auto") or {})
+    _write(json_path, record)
+    return True
+
+
 def reconcile_analysis_results() -> None:
     """Merge results left behind if the app closed before collecting them."""
     from . import user_data
     for path in user_data.tmp_dir().glob("*.analysis.json"):
         stem = path.name[: -len(".analysis.json")]
         merge_analysis(path, user_data.records_dir() / f"{stem}.json")
+    for path in user_data.tmp_dir().glob("*.voices.json"):
+        stem = path.name[: -len(".voices.json")]
+        merge_voices(path, user_data.records_dir() / f"{stem}.json")
 
 
 def migrate_existing_records() -> None:

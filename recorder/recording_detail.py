@@ -94,6 +94,7 @@ class RecordingDetail(QWidget):
         self._notes_dirty: bool = False
         self._show_analysis: bool = False
         self._show_all_moments: bool = False
+        self._speaker_dialog: Optional[SpeakerDialog] = None
         self._preserve_session: bool = False
 
         self._load_thread: Optional[QThread] = None
@@ -342,6 +343,8 @@ class RecordingDetail(QWidget):
 
     @Slot(dict, str)
     def _on_load_finished(self, data: dict, transcript: str) -> None:
+        if self._speaker_dialog is not None and data.get("speaker_voices"):
+            self._speaker_dialog.update_voices(data)
         preserve = self._preserve_session
         self._data = data
 
@@ -416,26 +419,33 @@ class RecordingDetail(QWidget):
     def _on_identify_speakers(self) -> None:
         if not self._json_path:
             return
-        speaker_names = self._data.get("speaker_names") or {}
-        if not speaker_names:
-            # Build from segments
-            segments = self._data.get("segments") or []
-            seen: list[str] = []
-            for seg in segments:
-                sp = seg.get("speaker", "")
-                if sp and sp not in seen:
-                    seen.append(sp)
-            speaker_names = {sp: "" for sp in seen}
-        if not speaker_names:
+        if not self._data.get("segments"):
             QMessageBox.information(self, "No speakers", "This record has no speaker labels yet. Transcribe it first.")
             return
 
-        dlg = SpeakerDialog(speaker_names, parent=self)
-        if dlg.exec() == SpeakerDialog.DialogCode.Accepted:
-            self._data["speaker_names"] = dlg.result_names
-            self._persist(speaker_names=dlg.result_names)
-            # Refresh transcript with new names
-            self._render_view()
+        audio = self._audio_path
+        dlg = SpeakerDialog(
+            self._data,
+            play=self._player_bar.play_span if self._player_bar.is_loaded() else None,
+            find_voices=(lambda: self._queue.enqueue_voices(audio) is not None) if audio else None,
+            parent=self,
+        )
+        self._speaker_dialog = dlg
+        try:
+            accepted = dlg.exec() == SpeakerDialog.DialogCode.Accepted
+        finally:
+            self._speaker_dialog = None
+        if not accepted:
+            return
+        self._data["speaker_names"] = dlg.result_names
+        self._persist(speaker_names=dlg.result_names)
+        if dlg.result_merges != (self._data.get("speaker_merges") or {}) or "speaker_merges" not in self._data:
+            self._data["speaker_merges"] = dlg.result_merges
+            # Straight to the record, not the retranscription snapshot: a new
+            # transcript has new labels, and old merges would be wrong for it.
+            json_store.update_fields(self._json_path, speaker_merges=dlg.result_merges)
+        # Refresh transcript with new names
+        self._render_view()
 
     def _on_retranscribe(self) -> None:
         if not self._json_path or not self._audio_path:
@@ -479,7 +489,8 @@ class RecordingDetail(QWidget):
         if not analysis.get("turns"):  # stored by an earlier version: its own report
             return self._report()
         return build_markdown(analysis, self._data.get("speaker_names") or {},
-                              self._data.get("analysis_feedback") or {}, self._show_all_moments)
+                              self._data.get("analysis_feedback") or {}, self._show_all_moments,
+                              self._data.get("speaker_merges") or {})
 
     def _render_view(self, transcript: Optional[str] = None) -> None:
         report = self._report()
@@ -541,7 +552,9 @@ class RecordingDetail(QWidget):
             self._btn_analyze.setEnabled(True)
             self._job_label.hide()
             return
-        if job.kind != "analyze":
+        if job.kind == "voices":
+            text = "Matching voices…" if job.status == "running" else "Voice matching queued"
+        elif job.kind != "analyze":
             text = "Transcribing…" if job.status == "running" else "Waiting to transcribe"
         elif job.status == "queued":
             text = "Analysis queued"

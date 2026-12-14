@@ -205,3 +205,93 @@ def test_show_all_moments():
     top = shown_moments(turns, False)
     assert len(top) == 12 * 5 and top == sorted(top, key=lambda i: turns[i]["start"])
     assert len(shown_moments(turns, True)) == 1000
+
+
+def _speaker_data():
+    segs, t = [], 0.0
+    # S0 talks most, S1 next, S2 a fragment of S0's voice, then five tiny voices.
+    for label, n in (("S1", 3), ("S0", 10), ("S2", 2), ("S1", 6), ("T1", 1), ("T2", 1), ("T3", 1), ("T4", 1)):
+        for _ in range(n):
+            segs.append({"start": t, "end": t + (1 if label[0] == "T" else 10), "speaker": label, "text": "words"})
+            t += 6
+    voices = {"suggested": {"S2": "S0"}, "auto": {}, "speakers": {
+        k: {"sample": [1.0, 4.0], "similarity": 0.72 if k == "S2" else 0.3} for k in
+        ("S0", "S1", "S2", "T1", "T2", "T3", "T4")}}
+    return {"segments": segs, "speaker_names": {"S0": "Ann"}, "speaker_voices": voices}
+
+
+def test_speaker_dialog_suggests_merges_and_plays(app):
+    from recorder.speaker_dialog import SpeakerDialog
+    played = []
+    dlg = SpeakerDialog(_speaker_data(), play=lambda s, e: played.append((s, e)))
+    # Rows by talk time; numbering by first appearance (S1 speaks first).
+    assert dlg._order[:2] == ["S0", "S1"]
+    assert dlg._labels["S1"].text() == "Speaker 1" and dlg._labels["S0"].text() == "Speaker 2"
+    # Five voices under 2%, folded away.
+    assert dlg._labels["T1"].isHidden() and "Show" in dlg._more_btn.text()
+    # The suggestion is offered, not applied.
+    assert "Sounds like Speaker 2 (Ann): 72% voice match" in dlg._hints["S2"].text()
+    assert not dlg._hints["S2"].isHidden() or not dlg.isVisible()
+    assert dlg._combos["S2"].currentData() is None
+    dlg._accept_hint("S2")
+    assert dlg._combos["S2"].currentData() == "S0" and not dlg._names["S2"].isEnabled()
+    assert dlg._names["S2"].placeholderText() == "Same as Speaker 2 (Ann)"
+    # A merged-into voice cannot itself be merged elsewhere (no chains).
+    assert not dlg._combos["S0"].isEnabled()
+    # Play a sample.
+    row = dlg._grid.getItemPosition(dlg._grid.indexOf(dlg._labels["S1"]))[0]
+    dlg._grid.itemAtPosition(row, 2).widget().click()
+    assert played == [(1.0, 4.0)]
+    dlg._names["S1"].setText("Bo")
+    dlg._on_accept()
+    assert dlg.result_merges == {"S2": "S0"}
+    assert dlg.result_names["S1"] == "Bo" and dlg.result_names["S0"] == "Ann" and dlg.result_names["S2"] == ""
+
+
+def test_speaker_dialog_without_voice_matching(app):
+    from recorder.speaker_dialog import SpeakerDialog
+    data = _speaker_data()
+    del data["speaker_voices"]
+    asked = []
+    dlg = SpeakerDialog(data, play=None, find_voices=lambda: asked.append(1) or True)
+    assert "not compared yet" in dlg._status.text() and not dlg._compare_btn.isHidden()
+    dlg._compare_btn.click()
+    assert asked and "updates when it finishes" in dlg._status.text()
+    # Results arrive while it is open: the strong match is merged.
+    fresh = _speaker_data()
+    fresh["speaker_voices"]["auto"] = {"S2": "S0"}
+    fresh["speaker_merges"] = {"S2": "S0"}
+    dlg.update_voices(fresh)
+    assert dlg._combos["S2"].currentData() == "S0" and "1 label merged" in dlg._status.text()
+
+
+def test_voices_job_merges_into_the_record(app, record):
+    from recorder import json_store
+    from recorder.transcription_queue import TranscriptionQueue
+
+    audio, segs = record
+    server = FakeServer()
+    queue = TranscriptionQueue(server)
+    queue._poll_timer.stop()
+    done = []
+    queue.job_done.connect(done.append)
+    assert queue.enqueue_voices(audio, then_analyze=True) == "j1"
+    path, body = server.posts[0]
+    assert path == "/voices" and body["result_path"].endswith("call.voices.json")
+    assert queue.job("j1").then_analyze and queue.enqueue_voices(audio) is None
+
+    result = {"digest": json_store.transcript_digest(segs), "auto": {}, "suggested": {}, "speakers": {}}
+    Path(body["result_path"]).write_text(json.dumps(result), encoding="utf-8")
+    server.jobs = [{"job_id": "j1", "status": "done", "kind": "voices", "audio_path": str(audio)}]
+    queue._poll()
+    assert done == ["j1"]
+    stored = json_store.load(audio.with_suffix(".json"))
+    assert stored["speaker_voices"]["digest"] == result["digest"] and stored["speaker_merges"] == {}
+
+
+def test_analysis_view_notes_changed_speakers():
+    from recorder.analysis_view import build_markdown
+    analysis = _analysis(4)
+    analysis["speaker_merges"] = {}
+    assert "merged or separated" in build_markdown(analysis, {}, {}, False, {"B": "A"})
+    assert "merged or separated" not in build_markdown(analysis, {}, {}, False, {})

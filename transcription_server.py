@@ -9,6 +9,7 @@ Endpoints
 GET  /health
 POST /jobs           enqueue a new transcription job
 POST /analyze        enqueue emotion analysis of a transcribed record
+POST /voices         enqueue voice matching of a record's speaker labels
 GET  /jobs           list all jobs
 GET  /jobs/{id}      get one job
 DELETE /jobs/{id}    cancel queued or running job
@@ -46,7 +47,7 @@ JobStatus = Literal["queued", "running", "done", "error", "cancelled"]
 
 # Bumped when the endpoints change, so the GUI does not adopt an older service
 # left running by a previous version (2: /analyze and job progress).
-API_VERSION = 2
+API_VERSION = 3  # 3: /voices
 
 
 class Job:
@@ -75,7 +76,7 @@ class Job:
         self.status: JobStatus = "queued"
         self.error: Optional[str] = None
         self.kind = "transcribe"
-        self.analysis: Optional[dict] = None  # arguments for kind == "analyze"
+        self.analysis: Optional[dict] = None  # arguments for kind "analyze" or "voices"
         self.progress_file: Optional[str] = None
 
     def progress(self) -> str:
@@ -177,8 +178,17 @@ def _transcription_subprocess(
         raise SystemExit(1)
 
 
-def _analysis_subprocess(analysis: dict, error_file: str, progress_file: str) -> None:
-    """Emotion analysis, isolated like transcription so VRAM is returned."""
+# Job kinds that run a function of a script next to this one and write its
+# result as JSON to result_path. Fixed here: the request never names code.
+_SCRIPT_JOBS = {
+    "analyze": ("emotion", "analyze"),
+    "voices": ("speakers", "match_voices"),
+}
+
+
+def _analysis_subprocess(analysis: dict, error_file: str, progress_file: str,
+                         kind: str = "analyze") -> None:
+    """Emotion analysis or voice matching, isolated like transcription so VRAM is returned."""
     failed: list = []
 
     def _run() -> None:
@@ -186,12 +196,14 @@ def _analysis_subprocess(analysis: dict, error_file: str, progress_file: str) ->
             import json
             import sys as _sys
             _sys.path.insert(0, str(Path(__file__).parent))
+            import importlib
             import emotion
 
             emotion.PROGRESS_FILE = progress_file
+            module, func = _SCRIPT_JOBS[kind]
             args = dict(analysis)
             result_path = Path(args.pop("result_path"))
-            result = emotion.analyze(**args)
+            result = getattr(importlib.import_module(module), func)(**args)
             tmp = result_path.with_name(result_path.name + ".part")
             tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
             tmp.replace(result_path)
@@ -257,9 +269,9 @@ def _worker_loop() -> None:
         error_file = tempfile.mktemp(suffix="_dt_error.txt")
 
         ctx = mp.get_context("spawn")
-        if job.kind == "analyze":
+        if job.kind in _SCRIPT_JOBS:
             job.progress_file = tempfile.mktemp(suffix="_dt_progress.txt")
-            target, args = _analysis_subprocess, (job.analysis, error_file, job.progress_file)
+            target, args = _analysis_subprocess, (job.analysis, error_file, job.progress_file, job.kind)
         else:
             target = _transcription_subprocess
             args = (
@@ -304,7 +316,7 @@ def _worker_loop() -> None:
                 Path(job.progress_file).unlink(missing_ok=True)
         except Exception:
             pass
-        if job.kind == "analyze" and proc.exitcode != 0:
+        if job.kind in _SCRIPT_JOBS and proc.exitcode != 0:
             _remove_analysis_scratch()
 
         _worker_event.set()
@@ -386,6 +398,33 @@ def create_analysis(req: AnalyzeRequest):
         "writer": req.writer,
         "llm_on_cpu": req.llm_on_cpu,
     }
+    with _lock:
+        _jobs[job.job_id] = job
+        _queue.append(job.job_id)
+    _worker_event.set()
+    return {"job_id": job.job_id, "status": "queued"}
+
+
+class VoicesRequest(BaseModel):
+    audio_path: str
+    record_path: str
+    result_path: str
+    display_name: str = ""
+
+
+@app.post("/voices", status_code=201)
+def create_voices(req: VoicesRequest):
+    """Compare the voices behind a record's speaker labels (speakers.py)."""
+    if not (req.result_path.endswith(".voices.json") and req.record_path.endswith(".json")):
+        raise HTTPException(status_code=422, detail="Unexpected record or result path")
+    job = Job(
+        audio_path=req.audio_path, workspace_path="", backend="local", model="",
+        language=None, speakers=None, hf_token=None, api_key=None,
+        display_name=req.display_name,
+    )
+    job.kind = "voices"
+    job.analysis = {"record_path": req.record_path, "audio_path": req.audio_path,
+                    "result_path": req.result_path}
     with _lock:
         _jobs[job.job_id] = job
         _queue.append(job.job_id)

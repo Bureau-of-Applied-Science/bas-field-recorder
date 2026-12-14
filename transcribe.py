@@ -100,6 +100,33 @@ def _patch_pytorch_lightning_is_scripting_check() -> None:
 MAX_VOICE_SAMPLES = 15000  # about 2.5 hours of speech or more gets sampled
 
 
+def allow_pyannote_checkpoints() -> None:
+    """Let torch.load read pyannote's checkpoints, and nothing more.
+
+    PyTorch 2.6 flipped torch.load's weights_only default to True.
+    pyannote's VAD/diarization checkpoints (trusted — downloaded from
+    HuggingFace's official pyannote/whisper repos via our own consent
+    flow) predate that and contain a few omegaconf/pyannote globals not
+    in the default safe list. Allowlist exactly those types rather than
+    disabling the weights_only check altogether. Also used by speakers.py.
+    """
+    import torch
+    _patch_pytorch_lightning_is_scripting_check()
+    from omegaconf.listconfig import ListConfig
+    from omegaconf.base import ContainerMetadata, Metadata
+    from omegaconf.nodes import AnyNode
+    from collections import defaultdict
+    from typing import Any
+    from pyannote.audio.core.model import Introspection
+    from pyannote.audio.core.task import Specifications, Problem, Resolution
+    torch.serialization.add_safe_globals([
+        ListConfig, ContainerMetadata, Metadata, AnyNode,
+        list, defaultdict, dict, int, Any,
+        torch.torch_version.TorchVersion,
+        Introspection, Specifications, Problem, Resolution,
+    ])
+
+
 class LocalBackend(Backend):
     def __init__(self, model_name: str = "medium", hf_token: str | None = None, language: str | None = None):
         self.model_name = model_name
@@ -111,27 +138,7 @@ class LocalBackend(Backend):
         import torch
         import whisperx
 
-        _patch_pytorch_lightning_is_scripting_check()
-
-        # PyTorch 2.6 flipped torch.load's weights_only default to True.
-        # pyannote's VAD/diarization checkpoints (trusted — downloaded from
-        # HuggingFace's official pyannote/whisper repos via our own consent
-        # flow) predate that and contain a few omegaconf/pyannote globals not
-        # in the default safe list. Allowlist exactly those types rather than
-        # disabling the weights_only check altogether.
-        from omegaconf.listconfig import ListConfig
-        from omegaconf.base import ContainerMetadata, Metadata
-        from omegaconf.nodes import AnyNode
-        from collections import defaultdict
-        from typing import Any
-        from pyannote.audio.core.model import Introspection
-        from pyannote.audio.core.task import Specifications, Problem, Resolution
-        torch.serialization.add_safe_globals([
-            ListConfig, ContainerMetadata, Metadata, AnyNode,
-            list, defaultdict, dict, int, Any,
-            torch.torch_version.TorchVersion,
-            Introspection, Specifications, Problem, Resolution,
-        ])
+        allow_pyannote_checkpoints()
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
         compute_type = "float16" if device == "cuda" else "int8"

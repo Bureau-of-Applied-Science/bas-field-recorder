@@ -35,8 +35,9 @@ class QueuedJob:
     # GUI-managed fields captured from the stub before the transcriber
     # overwrites the JSON; restored once the job finishes.
     gui_snapshot: Optional[dict] = None
-    kind: str = "transcribe"  # transcribe | analyze
+    kind: str = "transcribe"  # transcribe | analyze | voices
     progress: str = ""        # latest step a running analysis reported
+    then_analyze: bool = False  # voices job queued after a transcription, with auto-analyze on
 
 
 # Fields owned by the GUI that the transcriber must not clobber.
@@ -164,6 +165,37 @@ class TranscriptionQueue(QObject):
         self.queue_updated.emit()
         return job_id
 
+    def enqueue_voices(self, audio_path: Path, then_analyze: bool = False) -> Optional[str]:
+        """Queue voice matching of a record's speaker labels (speakers.py).
+
+        Quick: seconds of GPU time. Returns None when the service is not ready,
+        the record has a job in flight, or it has no transcript.
+        """
+        if not self._server.is_ready() or self.active_job_for(audio_path):
+            return None
+        record_path = audio_path.with_suffix(".json")
+        record = json_store.load(record_path)
+        if not record.get("segments"):
+            return None
+        name = record.get("display_name") or audio_path.stem
+        result_path = json_store.voices_result_path(audio_path)
+        result_path.unlink(missing_ok=True)
+        resp = self._server.post("/voices", body={
+            "audio_path": str(audio_path),
+            "record_path": str(record_path),
+            "result_path": str(result_path),
+            "display_name": name,
+        })
+        job_id = (resp or {}).get("job_id")
+        if not job_id:
+            return None
+        self._jobs[job_id] = QueuedJob(
+            job_id=job_id, audio_path=str(audio_path), display_name=name, kind="voices",
+            then_analyze=then_analyze,
+        )
+        self.queue_updated.emit()
+        return job_id
+
     def job(self, job_id: str) -> Optional[QueuedJob]:
         return self._jobs.get(job_id)
 
@@ -181,10 +213,11 @@ class TranscriptionQueue(QObject):
             return
 
         if job.status == "running":
-            noun = "analysis" if job.kind == "analyze" else "transcription"
+            noun = {"analyze": "analysis", "voices": "voice matching"}.get(job.kind, "transcription")
             lost = (
                 "Finished steps are kept, so analyzing again picks up from there."
                 if job.kind == "analyze" else
+                "Voice matching can simply be run again." if job.kind == "voices" else
                 f"Cancelling a running {noun} discards all progress."
             )
             reply = QMessageBox.warning(
@@ -312,6 +345,13 @@ class TranscriptionQueue(QObject):
             # Absent means an earlier poll or startup already collected it.
             if result.exists() and not json_store.merge_analysis(result, json_path):
                 self.job_error.emit(job.job_id, "The transcript changed during analysis. Run it again.")
+                return
+            self.job_done.emit(job.job_id)
+            return
+        if job.kind == "voices":
+            result = json_store.voices_result_path(audio_path)
+            if result.exists() and not json_store.merge_voices(result, json_path):
+                self.job_error.emit(job.job_id, "The transcript changed during voice matching. Run it again.")
                 return
             self.job_done.emit(job.job_id)
             return

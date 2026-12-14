@@ -249,10 +249,14 @@ def feedback_line(feedback: dict) -> str:
     return f"Your marks on this record: {useful} useful, {len(marks) - useful} not useful."
 
 
-def build_markdown(analysis: dict, names: dict, feedback: dict, show_all: bool) -> str:
+def build_markdown(analysis: dict, names: dict, feedback: dict, show_all: bool,
+                   merges_now: Optional[dict] = None) -> str:
     """The Analysis view's text, with play and feedback links (play:, fb:, more:)."""
     turns = analysis.get("turns") or []
     out = []
+    if merges_now is not None and (analysis.get("speaker_merges") or {}) != (merges_now or {}):
+        out += ["*Speakers were merged or separated since this analysis ran. "
+                "Analyze again to see each person as one.*", ""]
     summary = (analysis.get("summary") or "").strip()
     if summary:
         out += [summary.replace("![", "["), ""]

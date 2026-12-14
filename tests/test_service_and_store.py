@@ -140,3 +140,16 @@ def test_get_analysis_gives_turns_arc_and_marks(isolated_data):
     assert [t["start"] for t in got["flagged_moments"]] == [10.0, 30.0, 50.0, 70.0, 90.0]
     assert [t["user_marked_useful"] for t in got["flagged_moments"]][:2] == [None, False]
     assert got["arc"]["speakers"][0]["speaker"] == "Ann"
+
+
+def test_voices_job_is_queued(client, tmp_path):
+    client, ts = client
+    body = {"audio_path": str(tmp_path / "a.mp3"), "record_path": str(tmp_path / "a.json"),
+            "result_path": str(tmp_path / "a.voices.json")}
+    r = client.post("/voices", json=body)
+    assert r.status_code == 201
+    job = ts._jobs[r.json()["job_id"]]
+    assert job.kind == "voices" and job.analysis["result_path"].endswith(".voices.json")
+    assert ts._SCRIPT_JOBS["voices"] == ("speakers", "match_voices")
+    bad = dict(body, result_path=str(tmp_path / "a.analysis.json"))
+    assert client.post("/voices", json=bad).status_code == 422

@@ -35,6 +35,8 @@ Diarized segments are often a second or two long. On one measured call, a third 
 
 `build_turns()` merges consecutive segments by the same speaker when the gap is at most `TURN_GAP` (1.5 s) and the merged turn stays within `TURN_MAX` (25 s). On the same call, that turned 75 segments into 33 turns, and raised the median voice-model confidence from 0.73 to 0.83.
 
+Labels in `speaker_merges` (the same person, split by the diarizer; see [speaker_cleanup.md](speaker_cleanup.md)) are treated as one speaker before turns are built, so each person's usual covers all their speech. Stored rows keep the raw labels, and the result records the merges it ran with (`speaker_merges`); the Analysis view says when they have changed since.
+
 Each turn keeps `segments`, the indexes of the segments it covers. Each stored row carries `turn`, the index of its turn.
 
 ### 2. Analyzers
