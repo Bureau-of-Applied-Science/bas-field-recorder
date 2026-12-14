@@ -116,6 +116,16 @@ class PlayerBar(QWidget):
         new_pos = max(0, min(self._total_ms, self._player.position() + delta_ms))
         self._player.setPosition(new_pos)
 
+    def play_from(self, seconds: float) -> None:
+        """Jump to a moment and play it (the Analysis view's play links)."""
+        if not self._loaded:
+            return
+        target = max(0, int(seconds * 1000))
+        if self._total_ms:
+            target = min(target, self._total_ms)
+        self._player.setPosition(target)
+        self._player.play()
+
     def is_loaded(self) -> bool:
         return self._loaded
 

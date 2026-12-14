@@ -311,19 +311,21 @@ A prompt is instructions, not data - each one directs the assistant to call the 
 
 Open a transcribed record and press **Analyze emotion**. Everything runs on your machine, one model at a time, sized for 8 GB of VRAM.
 
-1. Two voice models (SenseVoice, emotion2vec+) and a text-only sentiment model (English) read each transcript segment.
-2. Pitch, loudness and speech rate are compared with that speaker's own norm.
-3. Conflicts are flagged, for example positive words in a negative voice.
-4. Gemma 4 listens again to the strongest flagged moments in each hour. Needs `llama-server` from a recent [llama.cpp](https://github.com/ggml-org/llama.cpp) release, on PATH or in `%APPDATA%\BureauOfAppliedScience\instruments\field-recorder\llama.cpp\`.
+1. Transcript segments are joined into turns: one speaker's run of speech, up to 25 seconds. Short segments gave unsteady readings.
+2. A voice model (emotion2vec+) and a text-only sentiment model (English) read each turn. Pitch, loudness and speech rate are measured.
+3. Each reading is compared with that speaker's own usual, since some voices read as sad or happy to the model all the time. A turn is flagged when it departs from that, or when the words and the voice disagree, for example positive words in a negative voice.
+4. Gemma 4 listens again to the strongest flagged moments in each hour, without the transcript, and votes on how each one sounds. A clear "neutral" lowers a moment; a clear negative raises it. Needs `llama-server` from a recent [llama.cpp](https://github.com/ggml-org/llama.cpp) release, on PATH or in `%APPDATA%\BureauOfAppliedScience\instruments\field-recorder\llama.cpp\`.
 5. A local model writes the report. Needs [Ollama](https://ollama.com) and `ollama pull qwen3.5:9b-q4_K_M`.
 
 Steps 4 and 5 are skipped, and noted in the report, when those tools are absent.
 
+The Analysis view shows each speaker over time, red where they sounded more negative than their usual and blue where brighter, then the moments worth re-listening to. Click a timestamp to play it. Mark each moment **Useful** or **Not useful**: **Settings → Analysis** totals your marks by kind of flag, which shows which flags are worth your time.
+
 **Long recordings.** Audio is read ten minutes at a time. Past an hour, the written report is built from one summary per hour, based on the flagged moments and speaker counts rather than every line. If a run is cancelled or crashes, running it again picks up the finished pieces (kept for 14 days). Speaker identification samples its voice data on very long files to limit memory use, so someone who barely speaks may be folded into another speaker. Transcription itself still loads the whole file.
 
-**No NVIDIA GPU.** Recording, transcription and steps 1 to 3 run on the CPU, more slowly, and the report is assembled without a language model. Steps 4 and 5 stay off unless you enable them under **Settings → Analysis**.
+**No NVIDIA GPU.** Recording, transcription and steps 1 to 3 run on the CPU, with the smaller emotion2vec+ base model, and the report is assembled without a language model. Steps 4 and 5 stay off unless you enable them under **Settings → Analysis**.
 
-The first run offers to install the extra Python packages, and model weights (about 2.5 GB) download on first use. While a job runs, the record shows its current step above the transcript.
+The first run offers to install the extra Python packages, and model weights download on first use: about 3 GB for steps 1 to 3 (2 GB without a GPU), about 5 GB for Gemma and 6.5 GB for the writer. While a job runs, the record shows its current step above the transcript.
 
 **Scratch files.** The decoded audio of a run (about 1.2 GB for ten hours) and its resumable pieces live in `%LOCALAPPDATA%\BureauOfAppliedScience\field-recorder\analysis\`, outside the roaming profile. The audio is removed when a run ends or is cancelled. Needs ffmpeg, as transcription does.
 
@@ -340,6 +342,8 @@ def silence(utts, clips, context):
 ```
 
 Emotion labels are estimates. Use them to decide what to listen to again, not to conclude how someone felt.
+
+How it works, what it stores and how to tune it: [docs/emotion_analysis.md](docs/emotion_analysis.md).
 
 ---
 

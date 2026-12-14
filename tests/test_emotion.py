@@ -31,13 +31,11 @@ def calls(monkeypatch):
     """Stub voice and text models: sad voice on lines containing 'fine'."""
     c = Calls()
 
-    def voice(name):
-        def fn(utts, clips, context):
-            c.hit(name)
-            assert all(len(x) >= SR // 2 for x in clips)
-            assert all(len(x) <= emotion.MAX_CLIP * SR + 1 for x in clips)
-            return [{"emotion": "sad" if "fine" in u["text"] else "neutral"} for u in utts]
-        return fn
+    def voice(utts, clips, context):
+        c.hit("emotion2vec")
+        assert all(len(x) >= SR // 2 for x in clips)
+        assert all(len(x) <= emotion.MAX_CLIP * SR + 1 for x in clips)
+        return [stub_voice("sad" if "fine" in u["text"] else "neutral") for u in utts]
 
     def text(utts, clips, context):
         c.hit("text")
@@ -45,13 +43,25 @@ def calls(monkeypatch):
                 for u in utts]
 
     monkeypatch.setattr(emotion, "ANALYZERS", {
-        "sensevoice": voice("sensevoice"),
-        "emotion2vec": voice("emotion2vec"),
+        "emotion2vec": voice,
         "prosody": emotion.prosody,
         "text": text,
     })
     monkeypatch.setattr(emotion, "_device", lambda: "cpu")
     return c
+
+
+def stub_voice(label, strength=0.8):
+    probs = {k: 0.0 for k in ("angry", "disgusted", "fearful", "happy", "neutral", "other",
+                              "sad", "surprised", "unk")}
+    probs["neutral"] = round(1 - strength, 3)
+    probs[label] = probs.get(label, 0.0) + strength
+    return {"emotion": label, "confidence": strength, "probs": probs, "model": "stub"}
+
+
+def run(record, audio, **kw):
+    """analyze() in this process, where the stand-in models are."""
+    return emotion.analyze(record, audio, isolate=False, **kw)
 
 
 def segments(n, step=5.0, length=3.0, speaker="SPEAKER_00"):
@@ -104,11 +114,13 @@ class FakeServer:
         self.httpd.server_close()
 
 
-def llama_reply(fail=()):
+def llama_reply(fail=(), content=None):
     def reply(n, path, body):
         if n in fail or "all" in fail:
             return 500, {"error": "clip rejected"}
-        return 200, {"choices": [{"message": {"content": f"Sounds tense ({n})."}}]}
+        text = content or json.dumps({"feeling": "frustrated", "confidence": "high",
+                                      "cue": "sigh", "note": f"Sounds tense ({n})."})
+        return 200, {"choices": [{"message": {"content": text}}]}
     return reply
 
 
@@ -199,15 +211,18 @@ def test_scratch_is_machine_local(isolated_data):
 @needs_ffmpeg
 def test_cpu_run_flags_and_cleans_up(short_record, calls):
     record, audio = short_record
-    result = emotion.analyze(record, audio)
+    result = run(record, audio)
     json.dumps(result, allow_nan=False)
-    rows = result["rows"]
-    assert len(rows) == 12
-    fine = [r for r in rows if "fine" in r["text"]]
-    assert all("positive words, negative voice" in r["flags"] for r in fine)
-    assert rows[1]["analysis"]["prosody"]["pitch_hz"] == pytest.approx(150, abs=5)
-    assert "No NVIDIA GPU" in result["report"]
+    rows, turns = result["rows"], result["turns"]
+    assert len(rows) == 12 and len(turns) == 12  # gaps of 2 s: one turn each
+    assert [r["turn"] for r in rows] == list(range(12))
+    fine = [t for t in turns if "fine" in t["text"]]
+    assert all("positive words, negative voice" in t["flags"] for t in fine)
+    assert not any(t["flags"] for t in turns if "fine" not in t["text"])
+    assert turns[1]["analysis"]["prosody"]["pitch_hz"] == pytest.approx(150, abs=5)
+    assert "No NVIDIA GPU" in result["report"] and result["notes"]
     assert result["warnings"] == []
+    assert result["arc"]["speakers"][0]["points"]
     assert not list(emotion.work_dir().glob("*/*"))  # audio and checkpoint gone
 
 
@@ -222,9 +237,10 @@ def test_bad_timestamps_lose_nothing(tmp_path, calls):
     audio = write_wav(tmp_path / "a.wav", 40)
     record = tmp_path / "a.json"
     record.write_text(json.dumps({"segments": segs}), encoding="utf-8")  # NaN as JSON allows
-    result = emotion.analyze(record, audio)
+    result = run(record, audio)
     assert result["warnings"] == []
-    assert all("sensevoice" in r["analysis"] and "prosody" in r["analysis"] for r in result["rows"])
+    assert len(result["rows"]) == 6
+    assert all("emotion2vec" in t["analysis"] and "prosody" in t["analysis"] for t in result["turns"])
     json.dumps(result, allow_nan=False)
 
 
@@ -233,7 +249,7 @@ def test_plugin_numpy_values_are_saved(short_record, calls, monkeypatch):
     def plugin(utts, clips, context):
         return [{"energy": np.float32(np.abs(x).mean()), "peak": np.max(x)} for x in clips]
     emotion.ANALYZERS["energy"] = plugin
-    result = emotion.analyze(*short_record)
+    result = run(*short_record)
     text = json.dumps(result, allow_nan=False)
     assert '"energy"' in text and result["warnings"] == []
 
@@ -249,10 +265,10 @@ def test_one_failing_block_is_skipped(tmp_path, calls):
             raise RuntimeError("CUDA out of memory")
         return [{"ok": True} for _ in utts]
     emotion.ANALYZERS["flaky"] = flaky
-    result = emotion.analyze(record, audio)
+    result = run(record, audio)
     assert any("flaky failed on 1 of 3 blocks" in w for w in result["warnings"])
-    assert result["rows"][-1]["analysis"]["flaky"] == {"ok": True}
-    assert result["rows"][0]["analysis"]["flaky"] == {}
+    assert result["turns"][-1]["analysis"]["flaky"] == {"ok": True}
+    assert result["turns"][0]["analysis"]["flaky"] == {}
 
 
 @needs_ffmpeg
@@ -260,11 +276,11 @@ def test_rerun_resumes_after_a_crash(short_record, calls, monkeypatch):
     real_fuse = emotion.fuse
     monkeypatch.setattr(emotion, "fuse", lambda *a: (_ for _ in ()).throw(RuntimeError("killed")))
     with pytest.raises(RuntimeError, match="killed"):
-        emotion.analyze(*short_record)
+        run(*short_record)
     before = dict(calls.n)
     assert not list(emotion.work_dir().glob("*/audio.pcm"))
     monkeypatch.setattr(emotion, "fuse", real_fuse)
-    emotion.analyze(*short_record)
+    run(*short_record)
     assert calls.n == before, "finished analyzer blocks were redone"
 
 
@@ -312,6 +328,9 @@ def test_listening_survives_bad_moments(tmp_path, fail, heard, warning):
         server.close()
     assert sum(1 for r in rows if r.get("heard")) == heard
     assert warning in " ".join(warnings)
+    if heard:
+        assert all("listener hears frustrated" in r["flags"] for r in rows if r.get("heard"))
+        assert server.requests[0][1]["response_format"] == {"type": "json_object"}
     if "all" in fail:
         assert len(server.requests) == 3, "kept trying a dead server"
 
@@ -336,10 +355,11 @@ def _day_of_rows(hours=10):
 def test_ten_hour_write_up_covers_every_hour(tmp_path):
     rows = _day_of_rows()
     labels = emotion.speaker_labels(rows, {})
+    arc = emotion.build_arc(rows, labels, 36000)
     server = FakeServer(ollama_reply)
     try:
         cp = emotion.Checkpoint(tmp_path / "r.json", [1])
-        summary = emotion.write_up(rows, labels, "stub", cp, url=server.url)
+        summary = emotion.write_up(rows, labels, arc, "stub", cp, url=server.url)
     finally:
         server.close()
     assert summary
@@ -356,16 +376,178 @@ def test_ten_hour_write_up_covers_every_hour(tmp_path):
 def test_gpu_run_without_llm_tools_still_reports(short_record, calls, monkeypatch):
     monkeypatch.setattr(emotion, "_device", lambda: "cuda")
     monkeypatch.setattr(emotion, "find_llama_server", lambda: None)
-    result = emotion.analyze(*short_record, ollama_url="http://127.0.0.1:9")
+    result = run(*short_record, ollama_url="http://127.0.0.1:9")
     text = " ".join(result["warnings"])
     assert "llama-server (llama.cpp) was not found" in text
     assert "Written summary skipped" in text
     assert "Flagged moments" in result["report"]
+    assert not any("llama" in n for n in result["notes"])
 
 
 @needs_ffmpeg
 def test_progress_file(short_record, calls, tmp_path, monkeypatch):
     progress = tmp_path / "progress.txt"
     monkeypatch.setattr(emotion, "PROGRESS_FILE", str(progress))
-    emotion.analyze(*short_record)
+    run(*short_record)
     assert progress.read_text(encoding="utf-8") == "Saving"
+
+
+# ---------------------------------------------------------------------------
+# Turns and speaker-relative flags
+# ---------------------------------------------------------------------------
+
+def _seg(start, end, speaker="A", text="some words here today"):
+    return {"start": start, "end": end, "speaker": speaker, "text": text}
+
+
+def test_turns_merge_one_speakers_run():
+    utts = [_seg(0, 2), _seg(2.5, 4), _seg(4.2, 6, "B"), _seg(9, 10, "B"),  # gap 3 s: new turn
+            _seg(10.5, 30, "B"), _seg(30.2, 40, "B")]                       # 25 s cap
+    turns = emotion.build_turns(utts)
+    assert [t["segments"] for t in turns] == [[0, 1], [2], [3, 4], [5]]
+    assert turns[0]["start"] == 0 and turns[0]["end"] == 4
+    assert turns[0]["text"] == "some words here today some words here today"
+
+
+def _turns_with(voice, pitch=None, speaker="A", n=20, text="we went over the plan again"):
+    turns = [{"start": i * 10.0, "end": i * 10.0 + 4, "speaker": speaker, "text": text}
+             for i in range(n)]
+    results = {
+        "emotion2vec": [stub_voice(*voice(i)) for i in range(n)],
+        "prosody": [{"pitch_hz": (pitch(i) if pitch else 120.0 + i % 3), "loudness_db": -20.0 + i % 2,
+                     "words_per_s": 2.0 + (i % 3) / 10} for i in range(n)],
+        "text": [{"sentiment": "neutral", "confidence": 0.9} for _ in range(n)],
+    }
+    return turns, results
+
+
+def test_a_voice_that_always_reads_sad_is_not_flagged():
+    turns, results = _turns_with(lambda i: ("sad", 0.6 + (i % 3) / 100))
+    emotion.fuse(turns, results)
+    assert not any(t["flags"] for t in turns)
+
+
+def test_a_change_from_their_usual_is_flagged():
+    turns, results = _turns_with(lambda i: ("angry", 0.9) if i == 7 else ("neutral", 0.1))
+    emotion.fuse(turns, results)
+    assert turns[7]["flags"] == ["voice more negative than usual for them"]
+    assert turns[7]["priority"] > 1.5
+    assert sum(1 for t in turns if t["flags"]) == 1
+
+
+def test_pitch_octave_errors_are_folded():
+    turns, results = _turns_with(lambda i: ("neutral", 0.1),
+                                 pitch=lambda i: 240.0 if i == 5 else 120.0 + i % 3)
+    emotion.fuse(turns, results)
+    assert not turns[5]["flags"]
+
+
+def test_one_word_turns_get_no_prosody_flags():
+    turns, results = _turns_with(lambda i: ("neutral", 0.1), pitch=lambda i: 170.0 if i == 3 else 120.0 + i % 3)
+    turns[3]["text"] = "Yeah."
+    emotion.fuse(turns, results)
+    assert not turns[3]["flags"]
+    turns, results = _turns_with(lambda i: ("neutral", 0.1), pitch=lambda i: 170.0 if i == 3 else 120.0 + i % 3)
+    emotion.fuse(turns, results)
+    assert turns[3]["flags"] == ["pitch above speaker's norm"]
+
+
+# ---------------------------------------------------------------------------
+# Listener votes
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("reply, feeling, confidence", [
+    ('{"feeling": "Angry", "confidence": "high", "cue": "raised voice", "note": "Shouting."}', "angry", "high"),
+    ('```json\n{"feeling": "tired", "confidence": "medium", "cue": "slow", "note": "Flat."}\n```', "tired", "medium"),
+    ('{"feeling": "furious", "confidence": "very", "note": "x"}', "uncertain", "low"),
+    ("She sounds calm and even.", "uncertain", "low"),
+    ("[1, 2]", "uncertain", "low"),
+])
+def test_parse_vote(reply, feeling, confidence):
+    vote, note = emotion.parse_vote(reply)
+    assert (vote["feeling"], vote["confidence"]) == (feeling, confidence)
+    assert note
+
+
+def test_votes_change_priority():
+    def turn(feeling, confidence):
+        return {"flags": ["f"], "priority": 2.0,
+                "heard_vote": {"feeling": feeling, "confidence": confidence, "cue": ""}}
+    angry, calm, unsure = turn("angry", "high"), turn("neutral", "high"), turn("sad", "low")
+    for t in (angry, calm, unsure):
+        emotion.apply_vote(t)
+    assert angry["priority"] == 4.0 and "listener hears angry" in angry["flags"]
+    assert calm["priority"] == 1.2 and calm["flags"] == ["f"]
+    assert unsure["priority"] == 2.0
+
+
+# ---------------------------------------------------------------------------
+# Arc
+# ---------------------------------------------------------------------------
+
+def test_arc_finds_a_tense_stretch():
+    turns = []
+    for i in range(240):  # 40 minutes, a turn every 10 s, alternating speakers
+        tense = 1200 <= i * 10 < 1800 and i % 2 == 0
+        turns.append({"start": i * 10.0, "end": i * 10.0 + 8, "speaker": "AB"[i % 2], "text": "x",
+                      "z": {"neg": 2.0 if tense else 0.0, "pos": 0.0},
+                      "flags": ["f"] if tense else []})
+    labels = {"A": "Ann", "B": "Bo"}
+    arc = emotion.build_arc(turns, labels, 2400)
+    assert arc["window"] == 120 and len(arc["speakers"]) == 2  # 20 windows
+    ann = next(s for s in arc["speakers"] if s["name"] == "Ann")
+    assert [p[2] for p in ann["points"]] == [0] * 10 + [2.0] * 5 + [0] * 5
+    assert ann["points"][10][4] == 6  # her turns in that window
+    assert emotion.build_arc(turns, labels, 36000)["window"] == 1800
+    lines = emotion.arc_lines(arc)
+    assert lines == ["Ann sounded more negative than their usual from 20:00 to 30:00 (average +2.0 vs usual)"]
+
+
+def test_arc_ignores_windows_with_little_speech():
+    turns = [{"start": 0.0, "end": 3.0, "speaker": "A", "text": "x", "z": {"neg": 4.0, "pos": 0.0}}]
+    assert emotion.arc_lines(emotion.build_arc(turns, {"A": "A"}, 600)) == []
+
+
+# ---------------------------------------------------------------------------
+# The analyzers' child process
+# ---------------------------------------------------------------------------
+
+@needs_ffmpeg
+def test_child_process_failure_is_reported(short_record, monkeypatch):
+    real = emotion.subprocess.run
+
+    def crash(cmd, stdout=None, **kw):
+        if "--analyzers" not in cmd:
+            return real(cmd, stdout=stdout, **kw)  # ffmpeg
+        stdout.write(b"Traceback ...\ntorch.OutOfMemoryError: CUDA out of memory\n")
+        return type("Done", (), {"returncode": 3})()
+    monkeypatch.setattr(emotion.subprocess, "run", crash)
+    with pytest.raises(RuntimeError, match="(?s)exit 3.*CUDA out of memory"):
+        emotion.analyze(*short_record)
+    assert not list(emotion.work_dir().glob("*/child.job"))
+
+
+@needs_ffmpeg
+def test_child_process_results_come_back(short_record, monkeypatch):
+    seen, real = {}, emotion.subprocess.run
+
+    def child(cmd, stdout=None, **kw):
+        if "--analyzers" not in cmd:
+            return real(cmd, stdout=stdout, **kw)  # ffmpeg
+        job = json.loads(open(cmd[-1], encoding="utf-8").read())
+        seen.update(job)
+        out = {"device": "cpu", "warnings": ["w"],
+               "results": {"emotion2vec": [stub_voice("neutral", 0.2) for _ in job["turns"]]}}
+        open(job["out"], "w", encoding="utf-8").write(json.dumps(out))
+        return type("Done", (), {"returncode": 0})()
+    monkeypatch.setattr(emotion.subprocess, "run", child)
+    result = emotion.analyze(*short_record)
+    assert len(seen["turns"]) == 12 and seen["samples"] > 0
+    assert result["warnings"] == ["w"] and len(result["turns"]) == 12
+
+
+def test_one_word_turns_get_no_voice_flags():
+    turns, results = _turns_with(lambda i: ("angry", 0.9) if i == 7 else ("neutral", 0.1))
+    turns[7]["text"] = "Yeah."
+    emotion.fuse(turns, results)
+    assert not turns[7]["flags"]

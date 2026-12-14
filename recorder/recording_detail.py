@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot, Qt
-from PySide6.QtGui import QTextCursor, QTextDocument
+from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
-    QTextEdit,
+    QTextBrowser,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from . import json_store, user_data
 from .player_bar import PlayerBar
 from .speaker_dialog import SpeakerDialog
+from .analysis_view import ArcView, arc_legend, build_markdown, mark
 from .transcript import build_transcript
 
 if TYPE_CHECKING:
@@ -92,6 +93,7 @@ class RecordingDetail(QWidget):
         self._transcript_mode: str = "timestamps"
         self._notes_dirty: bool = False
         self._show_analysis: bool = False
+        self._show_all_moments: bool = False
         self._preserve_session: bool = False
 
         self._load_thread: Optional[QThread] = None
@@ -208,11 +210,26 @@ class RecordingDetail(QWidget):
         self._transcript.setProperty("role", "transcript")
         content_v.addWidget(self._transcript, stretch=1)
 
-        self._report_view = QTextEdit()
-        self._report_view.setReadOnly(True)
+        # Analysis view: each speaker's arc, then the moments with play and
+        # feedback links (recorder/analysis_view.py).
+        self._analysis_box = QWidget()
+        analysis_v = QVBoxLayout(self._analysis_box)
+        analysis_v.setContentsMargins(0, 8, 0, 0)
+        analysis_v.setSpacing(4)
+        self._arc_view = ArcView()
+        self._arc_view.seek_requested.connect(self._play_from)
+        analysis_v.addWidget(self._arc_view)
+        self._arc_legend = QLabel()
+        self._arc_legend.setProperty("role", "metadata")
+        self._arc_legend.setWordWrap(True)
+        analysis_v.addWidget(self._arc_legend)
+        self._report_view = QTextBrowser()
+        self._report_view.setOpenLinks(False)
+        self._report_view.anchorClicked.connect(self._on_report_link)
         self._report_view.setProperty("role", "transcript")
-        self._report_view.hide()
-        content_v.addWidget(self._report_view, stretch=1)
+        analysis_v.addWidget(self._report_view, stretch=1)
+        self._analysis_box.hide()
+        content_v.addWidget(self._analysis_box, stretch=1)
 
         # Notes section
         content_v.addWidget(_section_label("Notes"))
@@ -270,6 +287,7 @@ class RecordingDetail(QWidget):
         self._save_notes_immediate()
         self._player_bar.release()
         self._show_analysis = False
+        self._show_all_moments = False
         self._record_id = record_id
         self._json_path = json_path
         self._audio_path = json_store.audio_path_for(json_path)
@@ -456,6 +474,13 @@ class RecordingDetail(QWidget):
     def _report(self) -> str:
         return ((self._data.get("analysis") or {}).get("report") or "").strip()
 
+    def _analysis_markdown(self) -> str:
+        analysis = self._data.get("analysis") or {}
+        if not analysis.get("turns"):  # stored by an earlier version: its own report
+            return self._report()
+        return build_markdown(analysis, self._data.get("speaker_names") or {},
+                              self._data.get("analysis_feedback") or {}, self._show_all_moments)
+
     def _render_view(self, transcript: Optional[str] = None) -> None:
         report = self._report()
         if not report:
@@ -465,16 +490,22 @@ class RecordingDetail(QWidget):
         self._view_label.setText("ANALYSIS" if self._show_analysis else "TRANSCRIPT")
         self._btn_mode.setVisible(not self._show_analysis)
         self._transcript.setVisible(not self._show_analysis)
-        self._report_view.setVisible(self._show_analysis)
+        self._analysis_box.setVisible(self._show_analysis)
         if self._show_analysis:
+            analysis = self._data.get("analysis") or {}
+            self._arc_view.set_arc(analysis.get("arc"), self._data.get("speaker_names") or {})
+            self._arc_legend.setText(arc_legend(analysis.get("arc")))
+            self._arc_legend.setVisible(bool((analysis.get("arc") or {}).get("speakers")))
+            scroll = self._report_view.verticalScrollBar().value()
             # The report holds model-written text: no raw HTML, and no images,
             # which would make Qt open whatever path the text names.
             self._report_view.document().setMarkdown(
-                report.replace("![", "["),
+                self._analysis_markdown().replace("![", "["),
                 QTextDocument.MarkdownFeature.MarkdownNoHTML
                 | QTextDocument.MarkdownFeature.MarkdownDialectGitHub,
             )
-            # Qt sets headings flush against the text above them.
+            # Qt sets headings flush against the text above them, and colours
+            # links from its own default palette rather than the widget's.
             block = self._report_view.document().begin().next()
             while block.isValid():
                 fmt = block.blockFormat()
@@ -482,7 +513,20 @@ class RecordingDetail(QWidget):
                     fmt.setTopMargin(16)
                     fmt.setBottomMargin(6)
                     QTextCursor(block).setBlockFormat(fmt)
+                it = block.begin()
+                while not it.atEnd():
+                    frag = it.fragment()
+                    if frag.isValid() and frag.charFormat().isAnchor():
+                        cursor = QTextCursor(self._report_view.document())
+                        cursor.setPosition(frag.position())
+                        cursor.setPosition(frag.position() + frag.length(), QTextCursor.MoveMode.KeepAnchor)
+                        link = QTextCharFormat()
+                        link.setForeground(QColor("#C9740E"))  # accent
+                        link.setFontUnderline(False)
+                        cursor.mergeCharFormat(link)
+                    it += 1
                 block = block.next()
+            self._report_view.verticalScrollBar().setValue(scroll)
         else:
             if transcript is None:
                 transcript = _build_transcript(self._data, mode=self._transcript_mode)
@@ -508,6 +552,29 @@ class RecordingDetail(QWidget):
         self._btn_analyze.setEnabled(False)
         self._job_label.setText(job.progress)
         self._job_label.setVisible(bool(job.progress))
+
+    def _play_from(self, seconds: float) -> None:
+        # A second of lead-in, so the moment is heard in context.
+        self._player_bar.play_from(max(seconds - 1.0, 0.0))
+
+    def _on_report_link(self, url) -> None:
+        scheme, rest = url.scheme(), url.path()
+        if scheme == "play":
+            try:
+                self._play_from(float(rest))
+            except ValueError:
+                pass
+        elif scheme == "more":
+            self._show_all_moments = rest == "all"
+            self._render_view()
+        elif scheme == "fb" and ":" in rest:
+            key, value = rest.rsplit(":", 1)
+            analysis = self._data.get("analysis") or {}
+            feedback = mark(self._data.get("analysis_feedback") or {}, analysis.get("turns") or [],
+                            key, value, analysis.get("revision"))
+            self._data["analysis_feedback"] = feedback
+            self._persist(analysis_feedback=feedback)
+            self._render_view()
 
     def _toggle_view(self) -> None:
         self._show_analysis = not self._show_analysis

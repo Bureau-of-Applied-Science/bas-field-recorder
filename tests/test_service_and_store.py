@@ -99,7 +99,7 @@ def test_running_job_reports_progress(client, tmp_path):
     job_id = c.post("/analyze", json=_analyze_body()).json()["job_id"]
     job = ts._jobs[job_id]
     job.status, job.progress_file = "running", str(tmp_path / "p.txt")
-    (tmp_path / "p.txt").write_text("Analyzing (1/4 sensevoice): block 2 of 9", encoding="utf-8")
+    (tmp_path / "p.txt").write_text("Analyzing (1/3 emotion2vec): block 2 of 9", encoding="utf-8")
     assert c.get(f"/jobs/{job_id}").json()["progress"].endswith("block 2 of 9")
 
 
@@ -122,3 +122,21 @@ def test_get_record_leaves_rows_to_get_analysis(isolated_data):
     got = m.get_analysis("rid", start_seconds=100, end_seconds=200, limit=10)
     assert got["flagged_total"] == 50 and len(got["flagged_moments"]) == 10
     assert [r["start"] for r in got["flagged_moments"]] == sorted(r["start"] for r in got["flagged_moments"])
+
+
+def test_get_analysis_gives_turns_arc_and_marks(isolated_data):
+    pytest.importorskip("mcp")
+    import bas_records_mcp as m
+    from recorder import user_data
+    turns = [{"start": i * 10.0, "end": i * 10.0 + 5, "speaker": "A", "text": "t",
+              "flags": ["f"] if i % 2 else [], "priority": 1.0} for i in range(10)]
+    arc = {"window": 300, "speakers": [{"speaker": "A", "name": "Speaker 1", "talk": 50,
+                                        "points": [[0, 50.0, 0.5, 0.0, 5]]}]}
+    write_record(user_data.records_dir() / "x.json", [], record_id="rid", speaker_names={"A": "Ann"},
+                 analysis={"rows": [], "turns": turns, "arc": arc, "report": "r"},
+                 analysis_feedback={"30.00": {"useful": False}})
+    assert m.get_record("rid")["analysis"]["flagged_total"] == 5
+    got = m.get_analysis("rid")
+    assert [t["start"] for t in got["flagged_moments"]] == [10.0, 30.0, 50.0, 70.0, 90.0]
+    assert [t["user_marked_useful"] for t in got["flagged_moments"]][:2] == [None, False]
+    assert got["arc"]["speakers"][0]["speaker"] == "Ann"

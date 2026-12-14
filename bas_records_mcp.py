@@ -197,10 +197,15 @@ def get_record(record_id: str) -> dict:
         out["analysis"] = {
             "created_at": analysis.get("created_at"),
             "report": analysis.get("report", ""),
-            "flagged_total": sum(1 for r in analysis.get("rows") or [] if r.get("flags")),
-            "rows": "omitted; call get_analysis for flagged moments",
+            "flagged_total": sum(1 for r in _moments(analysis) if r.get("flags")),
+            "rows": "omitted; call get_analysis for flagged moments and the arc",
         }
     return out
+
+
+def _moments(analysis: dict) -> list:
+    """Turns from revision 3 on (one speaker's run of segments), rows before."""
+    return analysis.get("turns") or analysis.get("rows") or []
 
 
 @mcp.tool()
@@ -235,7 +240,13 @@ def get_analysis(
 
     Long recordings can hold thousands of flagged moments, so this returns the
     strongest ones in the requested stretch, in time order. Narrow the range to
-    see more of one part.
+    see more of one part. user_marked_useful is the user's own verdict from
+    listening back (true, false, or null when unmarked); weigh it above the models.
+
+    arc gives each speaker over time, in windows of window_seconds, as
+    [start, seconds spoken, negative, bright, flagged moments]: negative and
+    bright are scores against that speaker's own usual (0 = usual; beyond
+    about 1 is notable). Windows with under 15 seconds of speech are noise.
 
     Args:
         record_id: The record's stable UUID.
@@ -246,8 +257,9 @@ def get_analysis(
     _, data = _find(record_id)
     analysis = data.get("analysis") or {}
     names = data.get("speaker_names") or {}
+    feedback = data.get("analysis_feedback") or {}
     matching = [
-        r for r in analysis.get("rows", [])
+        r for r in _moments(analysis)
         if r.get("flags") and r["start"] >= start_seconds
         and (end_seconds is None or r["start"] < end_seconds)
     ]
@@ -259,15 +271,29 @@ def get_analysis(
             "text": r.get("text", ""),
             "flags": r.get("flags", []),
             "heard": r.get("heard"),
+            "listener": r.get("heard_vote"),
+            # The user's own mark from listening back: the strongest evidence here.
+            "user_marked_useful": (feedback.get(f"{float(r['start']):.2f}") or {}).get("useful"),
         }
         for r in sorted(strongest, key=lambda r: r["start"])
     ]
+    arc = analysis.get("arc") or {}
     return {
         "record_id": record_id,
         "analyzed": bool(analysis),
         "report": analysis.get("report", ""),
         "flagged_total": len(matching),
         "flagged_moments": moments,
+        # Per speaker and window: [start s, talk s, negative z, bright z, flagged],
+        # z against that speaker's own usual. Small values are noise.
+        "arc": {
+            "window_seconds": arc.get("window"),
+            "speakers": [
+                {"speaker": (names.get(lane.get("speaker", "")) or "").strip() or lane.get("name"),
+                 "talk_seconds": lane.get("talk"), "points": lane.get("points")}
+                for lane in arc.get("speakers", [])
+            ],
+        } if arc else None,
     }
 
 

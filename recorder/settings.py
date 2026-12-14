@@ -267,6 +267,16 @@ class SettingsWindow(QDialog):
         form.addRow(note)
 
         layout.addWidget(group)
+
+        marks = QGroupBox("Your marks on flagged moments")
+        marks_v = QVBoxLayout(marks)
+        marks_v.setContentsMargins(12, 12, 12, 12)
+        self._marks_label = QLabel(_marks_text())
+        self._marks_label.setProperty("role", "metadata")
+        self._marks_label.setWordWrap(True)
+        self._marks_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        marks_v.addWidget(self._marks_label)
+        layout.addWidget(marks)
         layout.addStretch()
         return tab
 
@@ -484,6 +494,24 @@ class SettingsWindow(QDialog):
 # ---------------------------------------------------------------------------
 # Helper
 # ---------------------------------------------------------------------------
+
+def _marks_text() -> str:
+    """How useful the flagged moments have been, from the user's own marks."""
+    from . import json_store
+    try:
+        t = json_store.feedback_totals()
+    except Exception:  # noqa: BLE001  a settings dialog must open regardless
+        return "Could not read the marks."
+    if not t["marked"]:
+        return ("None yet. In a record's Analysis view, mark moments Useful or Not useful "
+                "as you listen; this shows which kinds of flag are worth your time.")
+    lines = [f"{t['useful']} of {t['marked']} marked moments were useful "
+             f"({100 * t['useful'] // t['marked']}%), across {t['records']} "
+             f"record{'s' if t['records'] != 1 else ''}."]
+    for flag, (useful, marked) in sorted(t["by_flag"].items(), key=lambda kv: -kv[1][1]):
+        lines.append(f"{flag}: {useful} of {marked}")
+    return "\n".join(lines)
+
 
 def _select_by_data(combo: QComboBox, value) -> None:
     if value is None:

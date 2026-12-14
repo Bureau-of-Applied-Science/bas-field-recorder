@@ -259,6 +259,35 @@ def merge_analysis(result_path: Path, json_path: Path) -> bool:
     return True
 
 
+def feedback_totals() -> dict:
+    """Useful / not-useful marks on flagged moments, across every record.
+
+    {"records": n, "useful": n, "marked": n, "by_flag": {flag: [useful, marked]}}.
+    The measure the flags are tuned against (docs/emotion_analysis_roadmap.md).
+    """
+    from . import user_data
+    totals = {"records": 0, "useful": 0, "marked": 0, "by_flag": {}}
+    for path in user_data.records_dir().glob("*.json"):
+        try:  # most records have no marks: skip parsing what can be megabytes
+            if b'"analysis_feedback"' not in path.read_bytes():
+                continue
+        except OSError:
+            continue
+        marks = (load(path).get("analysis_feedback") or {}).values()
+        if not marks:
+            continue
+        totals["records"] += 1
+        for m in marks:
+            useful = bool(m.get("useful"))
+            totals["marked"] += 1
+            totals["useful"] += useful
+            for flag in m.get("flags") or []:
+                pair = totals["by_flag"].setdefault(flag, [0, 0])
+                pair[0] += useful
+                pair[1] += 1
+    return totals
+
+
 def reconcile_analysis_results() -> None:
     """Merge results left behind if the app closed before collecting them."""
     from . import user_data
