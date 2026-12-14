@@ -190,6 +190,16 @@ def get_record(record_id: str) -> dict:
     # Report where the audio actually is; the stored field may carry an
     # absolute path from the machine that transcribed it.
     out["audio_path"] = str(audio) if audio else None
+    # An analysis holds a row per segment, megabytes for a long recording.
+    # Keep the report here and leave the rows to get_analysis.
+    analysis = data.get("analysis")
+    if isinstance(analysis, dict):
+        out["analysis"] = {
+            "created_at": analysis.get("created_at"),
+            "report": analysis.get("report", ""),
+            "flagged_total": sum(1 for r in analysis.get("rows") or [] if r.get("flags")),
+            "rows": "omitted; call get_analysis for flagged moments",
+        }
     return out
 
 

@@ -36,6 +36,7 @@ class QueuedJob:
     # overwrites the JSON; restored once the job finishes.
     gui_snapshot: Optional[dict] = None
     kind: str = "transcribe"  # transcribe | analyze
+    progress: str = ""        # latest step a running analysis reported
 
 
 # Fields owned by the GUI that the transcriber must not clobber.
@@ -166,6 +167,13 @@ class TranscriptionQueue(QObject):
     def job(self, job_id: str) -> Optional[QueuedJob]:
         return self._jobs.get(job_id)
 
+    def active_job_for(self, audio_path: Path) -> Optional[QueuedJob]:
+        """The queued or running job for this record, if any."""
+        for j in self._jobs.values():
+            if j.audio_path == str(audio_path) and j.status in ("queued", "running"):
+                return j
+        return None
+
     def cancel_job(self, job_id: str, parent_widget=None) -> None:
         """Cancel a job with a user-facing warning for running jobs."""
         job = self._jobs.get(job_id)
@@ -266,6 +274,11 @@ class TranscriptionQueue(QObject):
                     self._clear_snapshot(local)
                     self.job_error.emit(job_id, local.error or "Unknown error")
                 continue
+
+            progress = sj.get("progress") or ""
+            if local.progress != progress:
+                local.progress = progress
+                changed = True
 
             if local.status == status:
                 continue

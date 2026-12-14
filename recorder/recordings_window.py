@@ -286,9 +286,11 @@ class RecordingsWindow(QMainWindow):
         self._queue_dot.style().unpolish(self._queue_dot)
         self._queue_dot.style().polish(self._queue_dot)
         noun = "record" if n == 1 else "records"
+        step = next((f"\n{j.display_name}: {j.progress}" for j in self._queue.jobs()
+                     if j.status == "running" and j.progress), "")
         self._queue_indicator.setToolTip(
             f"Transcription queue paused — {n} {noun}" if paused
-            else f"Processing {n} {noun}"
+            else f"Processing {n} {noun}{step}"
         )
         self._queue_indicator.show()
 

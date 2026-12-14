@@ -142,6 +142,15 @@ python recorder_gui.py
 
 Output: `dist\FieldRecorder\FieldRecorder.exe`
 
+**Run the tests:**
+
+```powershell
+pip install -r requirements-dev.txt
+python -m pytest tests
+```
+
+The tests use stand-ins for the emotion models and a throwaway data folder, never your records. Most need ffmpeg on `PATH`. The service tests run under the backend Python if the one above cannot start FastAPI.
+
 ---
 
 ## Tray icon
@@ -185,7 +194,7 @@ On-device transcription is the default and the instrument's position. Audio does
 
 ### On-device
 
-whisperX + pyannote.audio. Requires the first-run installation (~3–5 GB). GPU acceleration via NVIDIA CUDA is used automatically when available.
+whisperX + pyannote.audio. Requires the first-run installation (~3–5 GB) and [ffmpeg](https://ffmpeg.org) on `PATH` (Windows: `winget install ffmpeg`, then restart Field Recorder). GPU acceleration via NVIDIA CUDA is used automatically when available.
 
 ### Off-device - AssemblyAI
 
@@ -313,7 +322,10 @@ Steps 4 and 5 are skipped, and noted in the report, when those tools are absent.
 **Long recordings.** Audio is read ten minutes at a time. Past an hour, the written report is built from one summary per hour, based on the flagged moments and speaker counts rather than every line. If a run is cancelled or crashes, running it again picks up the finished pieces (kept for 14 days). Speaker identification samples its voice data on very long files to limit memory use, so someone who barely speaks may be folded into another speaker. Transcription itself still loads the whole file.
 
 **No NVIDIA GPU.** Recording, transcription and steps 1 to 3 run on the CPU, more slowly, and the report is assembled without a language model. Steps 4 and 5 stay off unless you enable them under **Settings → Analysis**.
- The first run offers to install the extra Python packages, and model weights download on first use.
+
+The first run offers to install the extra Python packages, and model weights (about 2.5 GB) download on first use. While a job runs, the record shows its current step above the transcript.
+
+**Scratch files.** The decoded audio of a run (about 1.2 GB for ten hours) and its resumable pieces live in `%LOCALAPPDATA%\BureauOfAppliedScience\field-recorder\analysis\`, outside the roaming profile. The audio is removed when a run ends or is cancelled. Needs ffmpeg, as transcription does.
 
 The result is stored inside the record under `analysis`, so deleting a record or retention removes it, and retranscribing clears it. The MCP server exposes it as `get_analysis`. Options are under **Settings → Analysis**.
 

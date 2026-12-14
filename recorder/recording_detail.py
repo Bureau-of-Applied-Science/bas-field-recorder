@@ -104,6 +104,7 @@ class RecordingDetail(QWidget):
 
         self._build_ui()
         self._show_empty()
+        self._queue.queue_updated.connect(self._refresh_job_state)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -186,6 +187,10 @@ class RecordingDetail(QWidget):
         self._view_label = _section_label("Transcript")
         transcript_header.addWidget(self._view_label)
         transcript_header.addStretch()
+        self._job_label = QLabel()
+        self._job_label.setProperty("role", "metadata")
+        self._job_label.hide()
+        transcript_header.addWidget(self._job_label)
         self._btn_view = QPushButton("Analysis")
         self._btn_view.setProperty("role", "mode-toggle")
         self._btn_view.clicked.connect(self._toggle_view)
@@ -347,6 +352,8 @@ class RecordingDetail(QWidget):
         if not preserve and self._audio_path and self._audio_path.exists():
             self._player_bar.load(self._audio_path, data.get("duration_seconds"))
 
+        self._refresh_job_state()
+
         # Transcript (or the analysis, if that is the view in use)
         self._transcript_mode = "timestamps"
         self._btn_mode.setText("Reading")
@@ -481,6 +488,27 @@ class RecordingDetail(QWidget):
                 transcript = _build_transcript(self._data, mode=self._transcript_mode)
             self._transcript.setPlainText(transcript)
 
+    def _refresh_job_state(self) -> None:
+        """Show on the Analyze button what is happening to this record."""
+        job = self._queue.active_job_for(self._audio_path) if self._audio_path else None
+        if job is None:
+            self._btn_analyze.setText("Analyze emotion")
+            self._btn_analyze.setToolTip("")
+            self._btn_analyze.setEnabled(True)
+            self._job_label.hide()
+            return
+        if job.kind != "analyze":
+            text = "Transcribing…" if job.status == "running" else "Waiting to transcribe"
+        elif job.status == "queued":
+            text = "Analysis queued"
+        else:
+            text = "Analyzing…"
+        self._btn_analyze.setText(text)
+        self._btn_analyze.setToolTip(job.progress or text)
+        self._btn_analyze.setEnabled(False)
+        self._job_label.setText(job.progress)
+        self._job_label.setVisible(bool(job.progress))
+
     def _toggle_view(self) -> None:
         self._show_analysis = not self._show_analysis
         self._render_view()
@@ -517,6 +545,7 @@ class RecordingDetail(QWidget):
                 self, "Not queued",
                 "The service is not ready, or this record already has a job in progress. "
                 "If you just updated Field Recorder, restart it.")
+        self._refresh_job_state()
 
     def _on_reveal(self) -> None:
         if not self._audio_path:

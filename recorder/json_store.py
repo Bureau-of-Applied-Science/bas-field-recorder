@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -240,9 +241,16 @@ def merge_analysis(result_path: Path, json_path: Path) -> bool:
     result, record = load(result_path), load(json_path)
     result_path.unlink(missing_ok=True)
 
+    def num(t) -> float:  # emotion._finite: None, junk and NaN read as 0.0
+        try:
+            t = float(t)
+        except (TypeError, ValueError):
+            return 0.0
+        return t if math.isfinite(t) else 0.0
+
     def key(items):
-        return [(float(s.get("start", 0.0)), float(s.get("end", 0.0)),
-                 s.get("speaker", ""), (s.get("text") or "").strip()) for s in items]
+        return [(num(s.get("start")), num(s.get("end")),
+                 s.get("speaker", ""), str(s.get("text") or "").strip()) for s in items]
 
     if not result or not record or key(result.get("rows") or []) != key(record.get("segments") or []):
         return False

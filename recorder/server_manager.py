@@ -29,6 +29,7 @@ def _port_free(port: int) -> bool:
 
 
 CANDIDATE_PORTS = [7777, 7778, 7779, 7780]
+SERVICE_API = 2  # transcription_server.API_VERSION this GUI needs
 
 
 class ServerManager(QObject):
@@ -205,8 +206,19 @@ class ServerManager(QObject):
                 url = f"http://127.0.0.1:{port}/health"
                 with urllib.request.urlopen(url, timeout=0.5) as r:
                     data = json.loads(r.read().decode())
-                    if data.get("status") == "ready":
-                        return port
+                if data.get("status") != "ready":
+                    continue
+                if data.get("api", 1) >= SERVICE_API:
+                    return port
+                # An older service left running by a previous version: it lacks
+                # endpoints this GUI uses. Ask it to stop and start a fresh one
+                # (on another port if it does not go).
+                try:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/shutdown", data=b"", method="POST")
+                    urllib.request.urlopen(req, timeout=1).close()
+                except Exception:
+                    pass
             except Exception:
                 continue
         return None

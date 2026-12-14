@@ -1,0 +1,8 @@
+# Tests: python -m pytest tests
+# Only what the tests import; the models themselves are stood in for.
+pytest>=8
+numpy
+PySide6>=6.6
+fastapi>=0.111.0
+httpx
+mcp>=1.28,<2

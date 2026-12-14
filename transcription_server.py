@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import multiprocessing as mp
+import os
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 # ---------------------------------------------------------------------------
 
 JobStatus = Literal["queued", "running", "done", "error", "cancelled"]
+
+# Bumped when the endpoints change, so the GUI does not adopt an older service
+# left running by a previous version (2: /analyze and job progress).
+API_VERSION = 2
 
 
 class Job:
@@ -71,6 +76,16 @@ class Job:
         self.error: Optional[str] = None
         self.kind = "transcribe"
         self.analysis: Optional[dict] = None  # arguments for kind == "analyze"
+        self.progress_file: Optional[str] = None
+
+    def progress(self) -> str:
+        """The latest step a running analysis reported, for the GUI."""
+        if self.status != "running" or not self.progress_file:
+            return ""
+        try:
+            return Path(self.progress_file).read_text(encoding="utf-8")[:200]
+        except OSError:
+            return ""
 
     def to_dict(self) -> dict:
         return {
@@ -80,6 +95,7 @@ class Job:
             "display_name": self.display_name,
             "error": self.error,
             "kind": self.kind,
+            "progress": self.progress(),
         }
 
 
@@ -161,7 +177,7 @@ def _transcription_subprocess(
         raise SystemExit(1)
 
 
-def _analysis_subprocess(analysis: dict, error_file: str) -> None:
+def _analysis_subprocess(analysis: dict, error_file: str, progress_file: str) -> None:
     """Emotion analysis, isolated like transcription so VRAM is returned."""
     failed: list = []
 
@@ -172,6 +188,7 @@ def _analysis_subprocess(analysis: dict, error_file: str) -> None:
             _sys.path.insert(0, str(Path(__file__).parent))
             import emotion
 
+            emotion.PROGRESS_FILE = progress_file
             args = dict(analysis)
             result_path = Path(args.pop("result_path"))
             result = emotion.analyze(**args)
@@ -192,6 +209,15 @@ def _analysis_subprocess(analysis: dict, error_file: str) -> None:
 
     if failed:
         raise SystemExit(1)
+
+
+def _remove_analysis_scratch() -> None:
+    """A killed analysis cannot clean up its decoded audio (about 1.2 GB for ten hours)."""
+    try:
+        import emotion
+        emotion.remove_stray_audio()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _kill_tree(proc) -> None:
@@ -232,7 +258,8 @@ def _worker_loop() -> None:
 
         ctx = mp.get_context("spawn")
         if job.kind == "analyze":
-            target, args = _analysis_subprocess, (job.analysis, error_file)
+            job.progress_file = tempfile.mktemp(suffix="_dt_progress.txt")
+            target, args = _analysis_subprocess, (job.analysis, error_file, job.progress_file)
         else:
             target = _transcription_subprocess
             args = (
@@ -273,8 +300,12 @@ def _worker_loop() -> None:
 
         try:
             Path(error_file).unlink(missing_ok=True)
+            if job.progress_file:
+                Path(job.progress_file).unlink(missing_ok=True)
         except Exception:
             pass
+        if job.kind == "analyze" and proc.exitcode != 0:
+            _remove_analysis_scratch()
 
         _worker_event.set()
 
@@ -300,7 +331,7 @@ class JobRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ready"}
+    return {"status": "ready", "api": API_VERSION}
 
 
 @app.post("/jobs", status_code=201)
@@ -337,6 +368,9 @@ class AnalyzeRequest(BaseModel):
 
 @app.post("/analyze", status_code=201)
 def create_analysis(req: AnalyzeRequest):
+    # Only the shapes the GUI sends: the result is written where this says.
+    if not (req.result_path.endswith(".analysis.json") and req.record_path.endswith(".json")):
+        raise HTTPException(status_code=422, detail="Unexpected record or result path")
     job = Job(
         audio_path=req.audio_path, workspace_path="", backend="local", model="",
         language=req.language, speakers=None, hf_token=None, api_key=None,
@@ -434,7 +468,9 @@ def shutdown():
             proc = _current_proc
         if proc and proc.is_alive():
             _kill_tree(proc)
-        sys.exit(0)
+        # sys.exit() here would end only this thread and leave the service
+        # running, to be adopted (stale) by the next launch of the GUI.
+        os._exit(0)
 
     threading.Thread(target=_stop, daemon=True).start()
     return {"ok": True}
