@@ -93,5 +93,5 @@ def build_transcript(data: dict, mode: str = "timestamps") -> str:
         parts = []
         for sp, texts in blocks:
             label = speaker_label(sp, names, index_map)
-            parts.append(f"{label.upper()}\n{''.join(texts)}")
+            parts.append(f"{label.upper()}\n{' '.join(texts)}")
         return "\n\n".join(parts)

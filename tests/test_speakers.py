@@ -161,7 +161,7 @@ def test_transcript_reads_merged_labels_as_one():
         {"start": 1, "end": 2, "speaker": "S0", "text": "Hi."},
         {"start": 2, "end": 3, "speaker": "S1", "text": "Me again."},
     ], "speaker_names": {"S0": "Ann"}, "speaker_merges": {"S1": "S0"}}
-    assert build_transcript(data, "reading") == "SPEAKER 1\nHello.\n\nANN\nHi.Me again."
+    assert build_transcript(data, "reading") == "SPEAKER 1\nHello.\n\nANN\nHi. Me again."
     lines = build_transcript(data).splitlines()
     assert "Ann" in lines[2]
     assert speaker_numbers(data) == {"S2": 0, "S0": 1, "S1": 1}
