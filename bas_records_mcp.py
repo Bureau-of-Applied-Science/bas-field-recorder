@@ -212,18 +212,36 @@ def get_transcript(record_id: str, mode: str = "timestamps") -> str:
 
 
 @mcp.tool()
-def get_analysis(record_id: str) -> dict:
+def get_analysis(
+    record_id: str,
+    start_seconds: float = 0,
+    end_seconds: float | None = None,
+    limit: int = 100,
+) -> dict:
     """Return a record's on-device emotion analysis, if one has been run.
 
     The labels are model estimates from voice and words, not facts about how
     anyone felt. Report them as estimates and cite timestamps.
 
+    Long recordings can hold thousands of flagged moments, so this returns the
+    strongest ones in the requested stretch, in time order. Narrow the range to
+    see more of one part.
+
     Args:
         record_id: The record's stable UUID.
+        start_seconds: Only moments starting at or after this time.
+        end_seconds: Only moments starting before this time.
+        limit: Most moments to return, up to 500.
     """
     _, data = _find(record_id)
     analysis = data.get("analysis") or {}
     names = data.get("speaker_names") or {}
+    matching = [
+        r for r in analysis.get("rows", [])
+        if r.get("flags") and r["start"] >= start_seconds
+        and (end_seconds is None or r["start"] < end_seconds)
+    ]
+    strongest = sorted(matching, key=lambda r: -r.get("priority", 0))[:max(0, min(limit, 500))]
     moments = [
         {
             "start": r["start"],
@@ -232,12 +250,13 @@ def get_analysis(record_id: str) -> dict:
             "flags": r.get("flags", []),
             "heard": r.get("heard"),
         }
-        for r in analysis.get("rows", []) if r.get("flags")
+        for r in sorted(strongest, key=lambda r: r["start"])
     ]
     return {
         "record_id": record_id,
         "analyzed": bool(analysis),
         "report": analysis.get("report", ""),
+        "flagged_total": len(matching),
         "flagged_moments": moments,
     }
 

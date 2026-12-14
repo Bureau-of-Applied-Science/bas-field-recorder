@@ -54,8 +54,9 @@ class Settings:
 
     # Emotion analysis (always on-device)
     auto_analyze: bool = False
-    analysis_listen: int = 12                       # moments re-heard, 0 = off
+    analysis_listen: int = 6                        # moments re-heard per hour, 0 = off
     analysis_writer: str = "qwen3.5:9b-q4_K_M"      # Ollama model
+    analysis_llm_on_cpu: bool = False               # re-hear and write up without a GPU
 
     # Hotkeys
     hotkey_start_stop: str = DEFAULT_HOTKEYS["start_stop"]
@@ -248,14 +249,18 @@ class SettingsWindow(QDialog):
         self._listen_spin.setRange(0, 50)
         self._listen_spin.setSpecialValueText("Off")
         self._listen_spin.setValue(self._settings.analysis_listen)
-        form.addRow("Flagged moments to re-hear:", self._listen_spin)
+        form.addRow("Moments to re-hear per hour:", self._listen_spin)
 
         self._writer_edit = QLineEdit(self._settings.analysis_writer)
         form.addRow("Ollama model for the write-up:", self._writer_edit)
 
+        self._llm_cpu_cb = QCheckBox("Without an NVIDIA GPU, still re-hear and write up (slow)")
+        self._llm_cpu_cb.setChecked(self._settings.analysis_llm_on_cpu)
+        form.addRow(self._llm_cpu_cb)
+
         note = QLabel(
             "Re-hearing needs llama.cpp (llama-server). The write-up needs Ollama with "
-            "the model above pulled. Without them you still get the flagged moments."
+            "the model above pulled. Without them, or without a GPU, you still get the flagged moments."
         )
         note.setProperty("role", "metadata")
         note.setWordWrap(True)
@@ -439,6 +444,7 @@ class SettingsWindow(QDialog):
         s.auto_analyze = self._auto_analyze_cb.isChecked()
         s.analysis_listen = self._listen_spin.value()
         s.analysis_writer = self._writer_edit.text().strip() or "qwen3.5:9b-q4_K_M"
+        s.analysis_llm_on_cpu = self._llm_cpu_cb.isChecked()
 
         # Hotkeys — validate first
         old_hk = {

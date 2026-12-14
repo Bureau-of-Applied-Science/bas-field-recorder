@@ -151,6 +151,7 @@ class TranscriptionQueue(QObject):
             "language": settings.language or "en",
             "listen": settings.analysis_listen,
             "writer": settings.analysis_writer,
+            "llm_on_cpu": settings.analysis_llm_on_cpu,
             "display_name": name,
         })
         job_id = (resp or {}).get("job_id")
@@ -173,11 +174,15 @@ class TranscriptionQueue(QObject):
 
         if job.status == "running":
             noun = "analysis" if job.kind == "analyze" else "transcription"
+            lost = (
+                "Finished steps are kept, so analyzing again picks up from there."
+                if job.kind == "analyze" else
+                f"Cancelling a running {noun} discards all progress."
+            )
             reply = QMessageBox.warning(
                 parent_widget,
                 f"Cancel {noun}",
-                f"Cancelling a running {noun} discards all progress.\n"
-                "The audio file is not affected.\n\nCancel anyway?",
+                f"{lost}\nThe audio file is not affected.\n\nCancel anyway?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )

@@ -329,8 +329,9 @@ class AnalyzeRequest(BaseModel):
     record_path: str
     result_path: str
     language: str = "en"
-    listen: int = 12
+    listen: int = 6          # moments re-heard per hour of audio
     writer: str = "qwen3.5:9b-q4_K_M"
+    llm_on_cpu: bool = False
     display_name: str = ""
 
 
@@ -347,8 +348,9 @@ def create_analysis(req: AnalyzeRequest):
         "audio_path": req.audio_path,
         "result_path": req.result_path,
         "language": req.language,
-        "listen_count": max(0, min(req.listen, 50)),
+        "listen_per_hour": max(0, min(req.listen, 50)),
         "writer": req.writer,
+        "llm_on_cpu": req.llm_on_cpu,
     }
     with _lock:
         _jobs[job.job_id] = job

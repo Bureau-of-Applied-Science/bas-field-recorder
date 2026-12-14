@@ -97,6 +97,9 @@ def _patch_pytorch_lightning_is_scripting_check() -> None:
     model_helpers._restricted_classmethod_impl._is_scripting_patched = True
 
 
+MAX_VOICE_SAMPLES = 15000  # about 2.5 hours of speech or more gets sampled
+
+
 class LocalBackend(Backend):
     def __init__(self, model_name: str = "medium", hf_token: str | None = None, language: str | None = None):
         self.model_name = model_name
@@ -173,6 +176,12 @@ class LocalBackend(Backend):
         for attr in ("embedding_batch_size", "segmentation_batch_size"):
             if hasattr(diarize_pipeline.model, attr):
                 setattr(diarize_pipeline.model, attr, 1)
+        # Clustering memory grows with the square of the voice samples: about
+        # 2 GB of RAM at 16k, and a ten-hour file yields several times that.
+        # Cluster a sample; every segment is still assigned to the nearest speaker.
+        clustering = getattr(diarize_pipeline.model, "clustering", None)
+        if hasattr(clustering, "max_num_embeddings"):
+            clustering.max_num_embeddings = MAX_VOICE_SAMPLES
         diarize_segments = diarize_pipeline(file_path, **diarize_kwargs)
 
         result = assign_word_speakers(diarize_segments, result)

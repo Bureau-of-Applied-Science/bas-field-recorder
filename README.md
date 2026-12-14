@@ -305,14 +305,19 @@ Open a transcribed record and press **Analyze emotion**. Everything runs on your
 1. Two voice models (SenseVoice, emotion2vec+) and a text-only sentiment model (English) read each transcript segment.
 2. Pitch, loudness and speech rate are compared with that speaker's own norm.
 3. Conflicts are flagged, for example positive words in a negative voice.
-4. Gemma 4 listens again to the flagged moments. Needs `llama-server` from a recent [llama.cpp](https://github.com/ggml-org/llama.cpp) release, on PATH or in `%APPDATA%\BureauOfAppliedScience\instruments\field-recorder\llama.cpp\`.
+4. Gemma 4 listens again to the strongest flagged moments in each hour. Needs `llama-server` from a recent [llama.cpp](https://github.com/ggml-org/llama.cpp) release, on PATH or in `%APPDATA%\BureauOfAppliedScience\instruments\field-recorder\llama.cpp\`.
 5. A local model writes the report. Needs [Ollama](https://ollama.com) and `ollama pull qwen3.5:9b-q4_K_M`.
 
-Steps 4 and 5 are skipped, and noted in the report, when those tools are absent. The first run offers to install the extra Python packages, and model weights download on first use.
+Steps 4 and 5 are skipped, and noted in the report, when those tools are absent.
+
+**Long recordings.** Audio is read ten minutes at a time. Past an hour, the written report is built from one summary per hour, based on the flagged moments and speaker counts rather than every line. If a run is cancelled or crashes, running it again picks up the finished pieces (kept for 14 days). Speaker identification samples its voice data on very long files to limit memory use, so someone who barely speaks may be folded into another speaker. Transcription itself still loads the whole file.
+
+**No NVIDIA GPU.** Recording, transcription and steps 1 to 3 run on the CPU, more slowly, and the report is assembled without a language model. Steps 4 and 5 stay off unless you enable them under **Settings → Analysis**.
+ The first run offers to install the extra Python packages, and model weights download on first use.
 
 The result is stored inside the record under `analysis`, so deleting a record or retention removes it, and retranscribing clears it. The MCP server exposes it as `get_analysis`. Options are under **Settings → Analysis**.
 
-**Your own analyzers:** drop a file in `...\instruments\field-recorder\analyzers\`. It runs with the service's permissions, so only add code you trust.
+**Your own analyzers:** drop a file in `...\instruments\field-recorder\analyzers\`. It runs with the service's permissions, so only add code you trust. It is called once per ten-minute block; keep a loaded model in `context["cache"]`.
 
 ```python
 from emotion import analyzer
